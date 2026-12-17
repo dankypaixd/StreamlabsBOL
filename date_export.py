@@ -99,9 +99,29 @@ def format_delivery(value: str | datetime | None, ready: str = "") -> str:
         return ""
 
 
-def auto_delivery(row: "ShipmentRow", ready: str) -> str:
-    """Fecha de entrega calculada (READY DATE + service level del estado) o '' si falta alguno."""
-    return delivery_text(ready, row.state) if ready and service_label(row.state) else ""
+_SERVICE_DAYS_RE = re.compile(r"^\s*(\d{1,2})\s*D\s*$", re.IGNORECASE)
+
+
+def service_value(row: "ShipmentRow") -> str:
+    """Service level de la fila: el que se escribio a mano (normalizado, p. ej. '3d' -> '3D') o el del estado."""
+    if row.service is None:
+        return service_label(row.state)
+    match = _SERVICE_DAYS_RE.match(row.service)
+    return f"{int(match.group(1))}D" if match else row.service.strip()
+
+
+def auto_delivery(row: "ShipmentRow", ready: str, push: bool = False) -> str:
+    """Fecha de entrega calculada (READY DATE + service level del estado) o '' si falta alguno.
+
+    `push=True` (POD ingresado despues de las 17:00) corre el dia 0 un dia habil; el READY despues de las 17:00 ya
+    lo corre por si solo, y los dos juntos siguen siendo un solo dia.
+    """
+    if not ready:
+        return ""
+    match = _SERVICE_DAYS_RE.match(service_value(row))
+    if match:  # los dias del service level (el del estado o el que se escribio a mano)
+        return delivery_text(ready, row.state, push, days=int(match.group(1)))
+    return ""
 
 
 # ------------------------------------------------------------------ DIMS
@@ -202,6 +222,7 @@ class ShipmentRow:
     hazmat: bool = False
     consignee: str = ""  # Consignee Number (DATE!T): solo para Ship To de Laredo / Miami
     delivery: str | None = None  # fecha de entrega: None = calcularla, "" = en blanco, "MM/DD/YY" = la de la persona
+    service: str | None = None  # service level: None = el del estado, "" = en blanco, "3D" = el que escribio la persona
 
 
 @dataclass
@@ -215,17 +236,18 @@ class DateResult:
 
 def build_date_row(
     row: ShipmentRow, ready: str, priority: str = "", include_attention: bool = True, include_service: bool = True,
-    include_delivery: bool = False,
+    include_delivery: bool = False, include_consignee: bool = True, push: bool = False,
 ) -> DateResult:
     """Fila de DATE para un BOL. `ready` = 'MM/DD/YY HHMM' (ya normalizado).
 
     Con `include_attention=False` el Ship To Attention (AB, AC y DU) sale vacio; con `include_service=False`, el
-    service level (AK); con `include_delivery=True` se escriben la fecha (AF) y la hora (AG) de entrega.
+    service level (AK); con `include_consignee=False`, el Consignee Number (T); con `include_delivery=True` se
+    escriben la fecha (AF) y la hora (AG) de entrega (`push` corre el dia 0 de la calculada por el POD).
     `DateResult.service` siempre trae el calculado (solo se usa para mostrarlo).
     """
     warnings: list[str] = []
-    service = service_label(row.state)
-    delivery = auto_delivery(row, ready) if row.delivery is None else row.delivery
+    service = service_value(row)
+    delivery = auto_delivery(row, ready, push) if row.delivery is None else row.delivery
     if not service and include_service:
         warnings.append("no_service")
     if not ready:
@@ -241,7 +263,7 @@ def build_date_row(
         "Q": ready[:8] if ready else "",
         "R": ready[-5:] if ready else "",
         "S": PICKUP_CLOSE if ready else "",
-        "T": row.consignee,
+        "T": row.consignee if include_consignee else "",
         "AB": row.name if include_attention else "",
         "AC": row.phone if include_attention else "",
         "AF": delivery if include_delivery else "",
@@ -290,14 +312,20 @@ def build_workbook(
     include_attention: bool = True,
     include_service: bool = True,
     include_delivery: bool = False,
+    include_consignee: bool = True,
+    push: bool = False,
 ) -> tuple[bytes, list[DateResult]]:
     """Devuelve (xlsx, resultados): un libro con la sola hoja DATE, sin formato.
 
     `include_attention` / `include_service` / `include_delivery` deciden si el Ship To Attention, el service level
-    y la fecha de entrega (AF y AG) van en la hoja.
+    y la fecha de entrega (AF y AG) van en la hoja; `include_consignee` decide si va el Consignee Number (T) y
+    `priority` es el Priority Code de todas las filas (FK, "INBD" cuando el switch de inbonds esta prendido).
     """
     results = [
-        build_date_row(row, ready, priority, include_attention, include_service, include_delivery) for row in shipments
+        build_date_row(
+            row, ready, priority, include_attention, include_service, include_delivery, include_consignee, push
+        )
+        for row in shipments
     ]
     buffer = io.BytesIO()
     book = xlsxwriter.Workbook(
