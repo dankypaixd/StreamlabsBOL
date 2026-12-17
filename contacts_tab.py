@@ -379,19 +379,18 @@ _V10: dict[str, dict[str, str]] = {
         "ct_col_service": "Service",
         "ct_col_delivery": "Fecha de entrega",
         "ct_grid_hint": (
-            "Puedes cambiar cualquier celda, o copiar y pegar desde otro Excel; se aplica solo. "
-            "Marca o quita varias filas con los filtros y los botones de arriba."
+            "Cambia cualquier celda o pega desde otro Excel; se aplica solo. "
+            "Lo que escribes a mano no se guarda como aprendizaje hasta que lo confirmes en la revisión."
         ),
-        "ct_review_pick": "Revisar un BOL (captura y razones)",
+        "ct_more": "Más acciones",
+        "ct_review_pick": "BOL en revisión (captura y razones)",
         "ct_review_next": "Siguiente por revisar",
-        "ct_review_close": "Cerrar",
         "ct_review_left": "{count} por revisar (dudosos e incompletos).",
         "ct_review_clean": "No queda nada por revisar.",
         "ct_summary": "{rows} filas en el Excel · {skipped} sin marcar · INBD: {inbd} · Consignee No.: {consignee}",
         "ct_yes": "sí",
         "ct_no": "no",
         "ct_no_rows": "No hay filas marcadas: marca al menos una para descargar.",
-        "ct_edited_hand": "Lo que cambias a mano en la tabla no se guarda como aprendizaje hasta que lo confirmes en la revisión.",
         "ct_no_capture": "Sin captura (se leyó el texto del PDF).",
         "ct_kind_ci": "Commercial Invoice: solo trae BOL, estado y carrier (no trae contacto).",
     },
@@ -449,19 +448,18 @@ _V10: dict[str, dict[str, str]] = {
         "ct_col_service": "Service",
         "ct_col_delivery": "Delivery date",
         "ct_grid_hint": (
-            "You can change any cell, or copy and paste from another Excel; it applies by itself. "
-            "Tick or untick several rows with the filters and the buttons above."
+            "Change any cell or paste from another Excel; it applies by itself. "
+            "What you type by hand is not learned until you confirm it in the review."
         ),
-        "ct_review_pick": "Review a BOL (capture and reasons)",
+        "ct_more": "More actions",
+        "ct_review_pick": "BOL under review (capture and reasons)",
         "ct_review_next": "Next to review",
-        "ct_review_close": "Close",
         "ct_review_left": "{count} left to review (doubtful and incomplete).",
         "ct_review_clean": "Nothing left to review.",
         "ct_summary": "{rows} rows in the Excel · {skipped} unticked · INBD: {inbd} · Consignee No.: {consignee}",
         "ct_yes": "yes",
         "ct_no": "no",
         "ct_no_rows": "No rows are ticked: tick at least one to download.",
-        "ct_edited_hand": "What you change by hand in the table is not learned until you confirm it in the review.",
         "ct_no_capture": "No capture (the PDF text was read).",
         "ct_kind_ci": "Commercial Invoice: it only has BOL, state and carrier (no contact).",
     },
@@ -728,8 +726,10 @@ def _next_review() -> None:
     st.session_state["ct_review"] = NO_REVIEW
 
 
-def _close_review() -> None:
-    st.session_state["ct_review"] = NO_REVIEW
+def _first_pending_label(job: dict) -> str:
+    """El texto del primer dudoso o incompleto (la revision se abre sola ahi); "—" si no hay ninguno."""
+    pending = _pending_keys(job)
+    return _review_labels(job)[pending[0]] if pending else NO_REVIEW
 
 
 # --------------------------------------------------------------------- tarjeta
@@ -874,19 +874,23 @@ def _grid_frame(
 def _grid_config(t: Callable[..., str], opts: Options) -> tuple[dict, list[str]]:
     """Configuracion de columnas y columnas bloqueadas (las calculadas y las que un interruptor apago)."""
     cols = _cols(t)
+    # anchos en pixeles para que entren las 10 columnas de siempre sin barra lateral (con mas interruptores se desliza)
     config = {
-        cols["include"]: st.column_config.CheckboxColumn(cols["include"], width="small"),
-        cols["read"]: st.column_config.TextColumn(cols["read"], width="small"),
-        cols["bol"]: st.column_config.TextColumn(cols["bol"], width="small"),
-        cols["state"]: st.column_config.TextColumn(cols["state"], width="small", max_chars=3),
-        cols["carrier"]: st.column_config.SelectboxColumn(cols["carrier"], options=list(de.SHIPPER_NUMBER), width="small"),
-        cols["service"]: st.column_config.TextColumn(cols["service"], width="small", max_chars=3),
-        cols["priority"]: st.column_config.TextColumn(cols["priority"], width="small"),
-        cols["consignee"]: st.column_config.TextColumn(cols["consignee"], width="small"),
+        cols["include"]: st.column_config.CheckboxColumn(cols["include"], width=68),
+        cols["read"]: st.column_config.TextColumn(cols["read"], width=112),
+        cols["bol"]: st.column_config.TextColumn(cols["bol"], width=84),
+        cols["name"]: st.column_config.TextColumn(cols["name"], width=128),
+        cols["email"]: st.column_config.TextColumn(cols["email"], width=186),
+        cols["phone"]: st.column_config.TextColumn(cols["phone"], width=124),
+        cols["state"]: st.column_config.TextColumn(cols["state"], width=78, max_chars=3),
+        cols["carrier"]: st.column_config.SelectboxColumn(cols["carrier"], options=list(de.SHIPPER_NUMBER), width=80),
+        cols["service"]: st.column_config.TextColumn(cols["service"], width=78, max_chars=3),
+        cols["priority"]: st.column_config.TextColumn(cols["priority"], width=108),
+        cols["consignee"]: st.column_config.TextColumn(cols["consignee"], width=118),
     }
     if opts.delivery:
         config[cols["delivery"]] = st.column_config.TextColumn(
-            cols["delivery"], help=t("ct_col_delivery_help"), max_chars=10, width="small",
+            cols["delivery"], help=t("ct_col_delivery_help"), max_chars=10, width=120,
         )
     locked = [cols["read"], cols["priority"]]  # el estado de lectura y el Priority Code salen de otra parte
     for on, field in ((opts.attention, "name"), (opts.attention, "email"), (opts.attention, "phone"),
@@ -894,6 +898,24 @@ def _grid_config(t: Callable[..., str], opts: Options) -> tuple[dict, list[str]]
         if not on:
             locked.append(cols[field])
     return config, locked
+
+
+def _grid_order(t: Callable[..., str], opts: Options) -> list[str]:
+    """Columnas que se ven: las que un interruptor apaga se esconden (siguen en la tabla, solo no estorban)."""
+    cols = _cols(t)
+    order = ["include", "read", "bol"]
+    if opts.attention:
+        order += ["name", "email", "phone"]
+    order += ["state", "carrier"]
+    if opts.service:
+        order.append("service")
+    if opts.inbd:
+        order.append("priority")
+    if opts.consignee:
+        order.append("consignee")
+    if opts.delivery:
+        order.append("delivery")
+    return [cols[field] for field in order]
 
 
 def _normalizer(field: str) -> Callable[[str], str]:
@@ -1194,7 +1216,7 @@ def render(t: Callable[..., str]) -> None:
         barcodes = set(dims.barcodes) if dims else None
         if read_clicked:
             ss.ct_job = _read_files(t, files, barcodes, files_hash)
-            ss.ct_review = NO_REVIEW
+            ss.ct_review = _first_pending_label(ss.ct_job)
             _bump_grid()
         job = ss.get("ct_job") if pdf_files else None
         current = bool(job) and job["hash"] == files_hash
@@ -1268,14 +1290,13 @@ def render(t: Callable[..., str]) -> None:
         ) or "all"
         visible = contacts if chip == "all" else groups[chip]
         visible_keys = [c.key for c in visible]
-        b1, b2, b3, b4, b5 = st.columns(5)
+        b1, b2, b3 = st.columns(3)
         b1.button(t("ct_mark_visible"), key="ct_mark_visible", on_click=_set_include, args=(visible_keys, "all"), width="stretch")
         b2.button(t("ct_unmark_visible"), key="ct_unmark_visible", on_click=_set_include, args=(visible_keys, "none"), width="stretch")
-        b3.button(t("ct_invert_visible"), key="ct_invert_visible", on_click=_set_include, args=(visible_keys, "invert"), width="stretch")
-        b4.button(t("ct_confirm_all_ok"), key="ct_confirm_all", on_click=_confirm_all_ok, width="stretch")
-        b5.button(t("ct_recalc"), key="ct_recalc", on_click=_recalc, args=("ct",), width="stretch")
-
-        panel = st.container()  # el panel de revision va arriba de la tabla; se llena despues de la tabla
+        with b3.popover(t("ct_more"), width="stretch"):
+            st.button(t("ct_invert_visible"), key="ct_invert_visible", on_click=_set_include, args=(visible_keys, "invert"), width="stretch")
+            st.button(t("ct_confirm_all_ok"), key="ct_confirm_all", on_click=_confirm_all_ok, width="stretch")
+            st.button(t("ct_recalc"), key="ct_recalc", on_click=_recalc, args=("ct",), width="stretch")
 
         # La tabla: una fila por contacto, todo editable. Su llave solo cambia cuando algo se mueve por fuera de ella.
         delivery_map = delivery_base
@@ -1287,6 +1308,7 @@ def render(t: Callable[..., str]) -> None:
             delivery_map = {bol: over.get(bol, text) for bol, text in delivery_base.items()}
         shown = _grid_frame(t, visible, job, opts, delivery_map)
         config, locked = _grid_config(t, opts)
+        order = _grid_order(t, opts)
         basis = "|".join([
             chip, ready, str(push), str(ss.get("ct_grid_gen", 0)), str(ss.get("ct_delivery_gen", 0)),
             "".join("1" if flag else "0" for flag in (inbd, consignee, attention, only_verified, service, delivery)),
@@ -1297,7 +1319,7 @@ def render(t: Callable[..., str]) -> None:
         if visible:
             edited = st.data_editor(
                 shown, key=grid_key, hide_index=True, width="stretch", num_rows="fixed",
-                column_config=config, disabled=locked,
+                column_config=config, column_order=order, disabled=locked,
             )
             moved, bad_dates = _apply_edits(t, job, shown, edited, opts, ready=ready, delivery_base=delivery_base)
             delivery_error = delivery_error or bool(bad_dates)
@@ -1311,32 +1333,27 @@ def render(t: Callable[..., str]) -> None:
         else:
             st.caption(t("ct_none"))
         st.caption(t("ct_grid_hint"))
-        st.caption(t("ct_edited_hand"))
 
-        # panel de revision: dudosos e incompletos primero, pero se puede abrir cualquiera
+        # revision: se abre sola el primer dudoso o incompleto; en la lista se puede abrir cualquiera
         pending = _pending_keys(job)
         labels = _review_labels(job)
         if ss.get("ct_review") not in labels.values():
             ss["ct_review"] = NO_REVIEW
         by_key = job["contacts"]
 
-        with panel:
-            p1, p2, p3 = st.columns([3, 1.4, 1], vertical_alignment="bottom")
-            chosen = p1.selectbox(t("ct_review_pick"), list(labels.values()), key="ct_review")
-            picked = next((key for key, text in labels.items() if text == chosen and key), "")
-            p2.button(t("ct_review_next"), key="ct_review_next", on_click=_next_review, width="stretch")
-            p3.button(t("ct_review_close"), key="ct_review_close", on_click=_close_review, width="stretch")
-            if picked:
-                contact = by_key[picked]
-                st.caption(_status_label(t, contact))
-                group = {"fail": "fail", "doubt": "doubt", "ok": "ok", "confirmed": "conf"}[_current_status(contact)]
-                _card(t, contact, ready, ns=group, job=job)
-            elif pending:
-                st.caption(t("ct_review_left", count=len(pending)))
-            else:
-                st.caption(t("ct_review_clean"))
-        if job.get("deduped"):
-            st.info(t("ct_deduped", items=", ".join(dict.fromkeys(job["deduped"]))))
+        r1, r2 = st.columns([3, 1], vertical_alignment="bottom")
+        chosen = r1.selectbox(t("ct_review_pick"), list(labels.values()), key="ct_review")
+        r2.button(t("ct_review_next"), key="ct_review_next", on_click=_next_review, width="stretch")
+        picked = next((key for key, text in labels.items() if text == chosen and key), "")
+        if picked:
+            contact = by_key[picked]
+            st.caption(_status_label(t, contact))
+            group = {"fail": "fail", "doubt": "doubt", "ok": "ok", "confirmed": "conf"}[_current_status(contact)]
+            _card(t, contact, ready, ns=group, job=job)
+        elif pending:
+            st.caption(t("ct_review_left", count=len(pending)))
+        else:
+            st.caption(t("ct_review_clean"))
 
     # ------------------------------------------------------------ 5 · descarga
     with st.container(border=True):

@@ -399,11 +399,9 @@ def test_a_pod_after_17_pushes_the_delivery_one_day_only_when_typed(monkeypatch,
     assert len([w for w in at.warning if "push" in w.value]) == 1
 
 
-def test_the_review_panel_walks_the_rows_that_still_need_review(monkeypatch, tmp_path):
+def test_the_review_opens_the_first_row_that_needs_review_by_itself(monkeypatch, tmp_path):
     at = _read_with_dims(monkeypatch, tmp_path)
-    assert any("1 por revisar" in c.value for c in at.caption)
-    at.button(key="ct_review_next").click().run()
-    assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"  # el dudoso
+    assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"  # el dudoso, sin tocar nada
     assert at.text_input(key="ct_bol_3049903").value == "3049903"
     at.button(key="doubt_3049903_ok").click().run()
     assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"  # sigue abierto, ya confirmado
@@ -413,8 +411,53 @@ def test_the_review_panel_walks_the_rows_that_still_need_review(monkeypatch, tmp
     assert any("No queda nada por revisar" in c.value for c in at.caption)
     _review(at, "3049901")  # un verde tambien se puede abrir
     assert at.text_input(key="ct_name_3049901").value == "Jane Testwell"
-    at.button(key="ct_review_close").click().run()
-    assert at.selectbox(key="ct_review").value == "—"
+    at.selectbox(key="ct_review").select("—").run()  # elegir "—" lo cierra
+    assert not at.exception and at.selectbox(key="ct_review").value == "—"
+    assert not [b for b in at.button if b.key == "ct_review_close"]  # ya no hay un boton aparte para cerrar
+
+
+def test_the_review_has_nothing_open_when_nothing_is_pending(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    at.button(key="ct_confirm_all").click().run()  # los verdes
+    _review(at, "3049903")
+    at.button(key="doubt_3049903_ok").click().run()
+    assert _chips(at)["Confirmados"] == 3
+    assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"
+
+
+def test_the_table_only_shows_the_columns_that_go_in_the_excel(monkeypatch, tmp_path):
+    import contacts_tab
+
+    t = lambda key, **kw: contacts_tab.TEXT["es"][key]  # noqa: E731
+    on = contacts_tab.Options()  # lo que viene encendido de fabrica
+    assert contacts_tab._grid_order(t, on) == [
+        "Incluir", "Lectura", "BOL", "Nombre", "Correo", "Teléfono", "Estado", "Carrier", "Service", "Consignee No.",
+    ]
+    assert "Priority Code" in contacts_tab._grid_order(t, contacts_tab.Options(inbd=True))
+    assert "Fecha de entrega" in contacts_tab._grid_order(t, contacts_tab.Options(delivery=True))
+    off = contacts_tab._grid_order(t, contacts_tab.Options(attention=False, service=False, consignee=False))
+    assert off == ["Incluir", "Lectura", "BOL", "Estado", "Carrier"]
+
+    def shown_columns(at):
+        (grid,) = [d for d in at.dataframe if "Incluir" in d.value.columns]
+        return list(grid.proto.column_order)
+
+    at = _read_with_dims(monkeypatch, tmp_path)
+    assert shown_columns(at) == contacts_tab._grid_order(t, on)
+    at.toggle(key="ct_include_inbd").set_value(True).run()
+    assert "Priority Code" in shown_columns(at)
+    at.toggle(key="ct_include_consignee").set_value(False).run()
+    assert "Consignee No." not in shown_columns(at)
+    assert "Consignee No." in _grid(at).columns  # esconder la columna no borra el dato
+
+
+def test_the_less_used_actions_are_inside_more_actions(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    (popover,) = at.get("popover")
+    inside = {b.key for b in popover.button}
+    assert inside == {"ct_invert_visible", "ct_confirm_all", "ct_recalc"}
+    outside = {b.key for b in at.button} - inside
+    assert {"ct_mark_visible", "ct_unmark_visible", "ct_review_next"} <= outside
 
 
 def test_a_commercial_invoice_is_read_with_the_bols_and_has_no_contact_fields(monkeypatch, tmp_path):
