@@ -26,7 +26,7 @@ def _app():
 
     def fake_uploader(label, type=None, accept_multiple_files=False, key=None, help=None):
         if key == "ct_pdfs":
-            return [Upload("VRP_test.pdf", PDF)]
+            return [Upload("VRP_test.pdf", PDF), *(Upload(n, c) for n, c in st.session_state.get("_extra", []))]
         if key == "ct_data" and st.session_state.get("_dims"):
             return Upload("dims.xlsx", st.session_state["_dims"])
         return None
@@ -35,11 +35,74 @@ def _app():
     if "language" not in st.session_state:
         st.session_state.language = "es"
 
+    import date_export as de
+
+    real = de.build_workbook
+    if not getattr(real, "_spy", False):  # guarda el ultimo libro y sus filas para revisarlos desde la prueba
+        def spy(*args, **kwargs):
+            blob, results = real(*args, **kwargs)
+            st.session_state["_blob"] = blob
+            st.session_state["_rows"] = [(r.bol, r.values["AF"], r.values["AG"]) for r in results]
+            return blob, results
+
+        spy._spy = True
+        de.build_workbook = spy
+
     def t(key, **values):
         texts = {**contacts_tab.TEXT[st.session_state.language], **dims_compare.TEXT[st.session_state.language]}
         return texts[key].format(**values) if values else texts[key]
 
     contacts_tab.render(t)
+
+
+def _chips(at):
+    """Los filtros de arriba de la tabla: {nombre: cantidad}."""
+    (group,) = at.get("button_group")
+    return {o.content.rsplit(" · ", 1)[0]: int(o.content.rsplit(" · ", 1)[1]) for o in group.proto.options}
+
+
+def _grid(at):
+    frames = [d.value for d in at.dataframe if "Incluir" in d.value.columns]
+    assert len(frames) == 1
+    return frames[0]
+
+
+def _sheet(at):
+    import io
+
+    from openpyxl import load_workbook
+
+    return load_workbook(io.BytesIO(at.session_state["_blob"]))["DATE"]
+
+
+def _edit(at, edits):
+    """Cambia celdas de la tabla ({posicion de la fila: {columna: valor}}). AppTest no edita tablas: se escribe su estado,
+    como en el navegador, acumulando los cambios en el mismo editor."""
+    key = at.session_state["ct_grid_key"]
+    current = at.session_state[key]["edited_rows"] if key in at.session_state.keys() else {}
+    rows = {int(i): dict(cells) for i, cells in current.items()}
+    for index, cells in edits.items():
+        rows.setdefault(index, {}).update(cells)
+    at.session_state[key] = {"edited_rows": rows, "added_rows": [], "deleted_rows": []}
+    at.run()
+    assert not at.exception
+
+
+def _review(at, key):
+    """Abre un BOL en el panel de revision (la lista muestra "BOL · archivo")."""
+    box = at.selectbox(key="ct_review")
+    box.select(next(o for o in box.options if o.startswith(f"{key} "))).run()
+    assert not at.exception
+
+
+FILTERS = {"Todos": "all", "Sin error": "ok", "Confirmados": "confirmed", "Dudosos": "doubt", "Incompletos": "fail"}
+
+
+def _filter(at, name):
+    """Elige uno de los filtros de estado de arriba de la tabla."""
+    (group,) = at.get("button_group")
+    group.set_value(FILTERS[name]).run()
+    assert not at.exception
 
 
 def test_read_confirm_and_export(monkeypatch, tmp_path):
@@ -56,18 +119,18 @@ def test_read_confirm_and_export(monkeypatch, tmp_path):
     at.text_input(key="ct_ready").set_value("11/19/26 1356").run()
     at.button(key="ct_read_btn").click().run()
     assert not at.exception
-    metrics = {m.label: m.value for m in at.metric}
     # El bloque Ship To Attention vacio (BOL 3049903) ya no sale en rojo; solo queda en amarillo porque su
     # estado se dedujo del ZIP
-    assert metrics["🟢 Sin error"] == "2" and metrics["🔴 Incompletos"] == "0" and metrics["🟡 Dudosos"] == "1"
+    assert _chips(at) == {"Todos": 3, "Sin error": 2, "Confirmados": 0, "Dudosos": 1, "Incompletos": 0}
 
-    # El de bloque vacio se confirma a mano: el estado sale del ZIP y el service level se calcula
+    # El de bloque vacio se confirma a mano en el panel de revision: el estado sale del ZIP y se calcula el service level
+    _review(at, "3049903")
     at.button(key="doubt_3049903_ok").click().run()
     assert not at.exception
-    assert {m.label: m.value for m in at.metric}["✔ Confirmados"] == "1"
+    assert _chips(at)["Confirmados"] == 1
 
     at.button(key="ct_confirm_all").click().run()
-    assert {m.label: m.value for m in at.metric}["✔ Confirmados"] == "3"
+    assert _chips(at) == {"Todos": 3, "Sin error": 0, "Confirmados": 3, "Dudosos": 0, "Incompletos": 0}
     saved = tmp_path / ".bol_memory" / "contacts.bin"
     for _ in range(50):  # el guardado corre en un hilo aparte
         if saved.exists():
@@ -215,26 +278,184 @@ def test_ready_is_optional_and_messages_follow_what_is_typed(monkeypatch, tmp_pa
     assert _download_buttons(at) == []
 
 
-def test_tables_show_ready_date_and_time_instead_of_delivery():
-    import contact_review as cr
+def test_the_table_has_every_column_and_the_calculated_ones_are_locked(monkeypatch, tmp_path):
+    import json
+
+    at = _read_with_dims(monkeypatch, tmp_path)
+    grid = _grid(at)
+    assert list(grid.columns) == [
+        "Incluir", "Lectura", "BOL", "Nombre", "Correo", "Teléfono", "Estado", "Carrier", "Service",
+        "Priority Code", "Consignee No.",
+    ]
+    assert list(grid["BOL"]) == ["3049901", "3049902", "3049903"] and list(grid["Incluir"]) == [True] * 3
+    assert list(grid["Service"]) == ["3D", "3D", "3D"] and list(grid["Carrier"]) == ["VRP"] * 3
+    (frame,) = [d for d in at.dataframe if "Incluir" in d.value.columns]
+    locked = {name for name, cfg in json.loads(frame.proto.columns).items() if cfg.get("disabled")}
+    assert {"Lectura", "Priority Code"} <= locked and "Nombre" not in locked and "BOL" not in locked
+
+
+def test_inbonds_is_a_switch_that_starts_off_and_puts_inbd_in_every_line(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    assert at.toggle(key="ct_include_inbd").value is False  # apagado al inicio
+    assert not [t for t in at.tabs if t.label == "Inbonds"]
+    assert [_sheet(at)[f"FK{n}"].value for n in (2, 3, 4)] == [None, None, None]
+    assert list(_grid(at)["Priority Code"]) == ["", "", ""]
+
+    at.toggle(key="ct_include_inbd").set_value(True).run()
+    assert [_sheet(at)[f"FK{n}"].value for n in (2, 3, 4)] == ["INBD"] * 3
+    assert list(_grid(at)["Priority Code"]) == ["INBD"] * 3
+    assert _sheet(at)["FK1"].value == "Priority Code"
+
+    at.toggle(key="ct_include_inbd").set_value(False).run()  # quitarlo vuelve a dejar la columna vacia
+    assert [_sheet(at)[f"FK{n}"].value for n in (2, 3, 4)] == [None, None, None]
+
+
+def test_consignee_number_is_a_switch_and_can_be_typed_in_the_table(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    assert at.toggle(key="ct_include_consignee").value is True
+    _edit(at, {0: {"Consignee No.": "147229"}, 1: {"Consignee No.": "210475"}})
+    assert [_sheet(at)[f"T{n}"].value for n in (2, 3, 4)] == ["147229", "210475", None]
+    at.run()  # en el navegador la celda ya se ve cambiada; la tabla base se actualiza en la siguiente corrida
+    assert list(_grid(at)["Consignee No."]) == ["147229", "210475", ""]
+
+    at.toggle(key="ct_include_consignee").set_value(False).run()
+    assert [_sheet(at)[f"T{n}"].value for n in (2, 3, 4)] == [None, None, None]
+    assert list(_grid(at)["Consignee No."]) == ["", "", ""]  # la columna sale en blanco y bloqueada
+
+    at.toggle(key="ct_include_consignee").set_value(True).run()  # al volver a prenderlo no se perdio nada
+    assert [_sheet(at)[f"T{n}"].value for n in (2, 3, 4)] == ["147229", "210475", None]
+
+
+def test_rows_are_ticked_in_and_out_one_by_one_or_several_at_once(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    assert [_sheet(at)[f"B{n}"].value for n in (2, 3, 4)] == [3049901, 3049902, 3049903]
+
+    _edit(at, {1: {"Incluir": False}})  # una fila
+    assert [_sheet(at)[f"B{n}"].value for n in (2, 3)] == [3049901, 3049903] and _sheet(at)["B4"].value is None
+    assert any("2 filas en el Excel · 1 sin marcar" in c.value for c in at.caption)
+
+    _filter(at, "Dudosos")  # varias a la vez: solo las que se ven
+    at.button(key="ct_unmark_visible").click().run()
+    _filter(at, "Todos")
+    assert list(_grid(at)["Incluir"]) == [True, False, False]
+    at.button(key="ct_mark_visible").click().run()
+    assert list(_grid(at)["Incluir"]) == [True, True, True]
+    at.button(key="ct_invert_visible").click().run()
+    assert list(_grid(at)["Incluir"]) == [False, False, False]
+    assert any("No hay filas marcadas" in w.value for w in at.warning)
+    assert _download_buttons(at)[0].proto.disabled  # sin filas no hay nada que descargar
+
+    _edit(at, {0: {"Incluir": True}})
+    assert not _download_buttons(at)[0].proto.disabled and _sheet(at)["B2"].value == 3049901
+
+
+def test_a_cell_changed_in_the_table_updates_the_row_and_its_status(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    _edit(at, {2: {"Nombre": "Ann Test", "Correo": "ann.test@example.com", "Teléfono": "5551234567"}})
+    contact = at.session_state["ct_job"]["contacts"]["3049903"]
+    assert (contact.name, contact.email) == ("Ann Test", "ann.test@example.com") and contact.phone.endswith("5551234567")
+    assert contact.learned  # escrito a mano: no se manda a la memoria hasta confirmarlo en la revision
+    assert _chips(at)["Dudosos"] == 0 and _chips(at)["Sin error"] == 3  # al completar los datos deja de ser dudoso
+    assert list(_grid(at)["Nombre"])[2] == "Ann Test"
+    sheet = _sheet(at)
+    assert sheet["AB4"].value == "Ann Test" and sheet["DU4"].value == "ann.test@example.com"
+
+    _edit(at, {0: {"Estado": "pa", "BOL": "3049900"}})  # el estado se normaliza y el service level sigue al estado
+    contact = at.session_state["ct_job"]["contacts"]["3049901"]
+    assert (contact.state, contact.bol) == ("PA", "3049900")
+
+
+def test_service_level_can_be_typed_by_hand_and_moves_the_calculated_delivery(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    at.toggle(key="ct_include_delivery").set_value(True).run()
+    _edit(at, {0: {"Service": "5d"}})
+    assert _sheet(at)["AK2"].value == "5D" and _sheet(at)["AK3"].value == "3D"
+    assert at.session_state["_rows"][0] == ("3049901", "11/26/26", "1600")  # 11/19/26 + 5 dias habiles
+    at.button(key="ct_recalc").click().run()  # "Recalcular" borra lo escrito a mano
+    assert _sheet(at)["AK2"].value == "3D"
+
+
+def test_a_pod_after_17_pushes_the_delivery_one_day_only_when_typed(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)  # READY 11/19/26 1356
+    at.toggle(key="ct_include_delivery").set_value(True).run()
+    assert [r[1] for r in at.session_state["_rows"]] == ["11/24/26"] * 3  # sin POD no hay push
+    assert not any("push" in w.value for w in at.warning)
+
+    pod = next(w for w in at.text_input if w.label.startswith("POD DATE TIME"))
+    pod.set_value("11/20/26 0800").run()  # POD antes de las 17:00: no hay push
+    assert [r[1] for r in at.session_state["_rows"]] == ["11/24/26"] * 3
+
+    pod.set_value("11/20/26 1830").run()  # POD ingresado despues de las 17:00: push de un dia
+    assert [r[1] for r in at.session_state["_rows"]] == ["11/25/26"] * 3
+    assert any("POD" in w.value and "18:30" in w.value and "push" in w.value for w in at.warning)
+
+    pod.set_value("").run()  # POD vacio: ya no cuenta
+    assert [r[1] for r in at.session_state["_rows"]] == ["11/24/26"] * 3
+
+    # READY y POD despues de las 17:00 siguen siendo un solo dia de push
+    next(w for w in at.text_input if w.label.startswith("READY DATE")).set_value("11/19/26 1800").run()
+    pod.set_value("11/20/26 1900").run()
+    assert [r[1] for r in at.session_state["_rows"]] == ["11/25/26"] * 3
+    assert len([w for w in at.warning if "push" in w.value]) == 1
+
+
+def test_the_review_panel_walks_the_rows_that_still_need_review(monkeypatch, tmp_path):
+    at = _read_with_dims(monkeypatch, tmp_path)
+    assert any("1 por revisar" in c.value for c in at.caption)
+    at.button(key="ct_review_next").click().run()
+    assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"  # el dudoso
+    assert at.text_input(key="ct_bol_3049903").value == "3049903"
+    at.button(key="doubt_3049903_ok").click().run()
+    assert at.selectbox(key="ct_review").value == "3049903 · VRP_test.pdf"  # sigue abierto, ya confirmado
+    assert any("Confirmado" in s.value for s in at.success)
+    at.button(key="ct_review_next").click().run()  # ya no queda nada por revisar
+    assert at.selectbox(key="ct_review").value == "—"
+    assert any("No queda nada por revisar" in c.value for c in at.caption)
+    _review(at, "3049901")  # un verde tambien se puede abrir
+    assert at.text_input(key="ct_name_3049901").value == "Jane Testwell"
+    at.button(key="ct_review_close").click().run()
+    assert at.selectbox(key="ct_review").value == "—"
+
+
+def test_a_commercial_invoice_is_read_with_the_bols_and_has_no_contact_fields(monkeypatch, tmp_path):
+    from tests.synthetic import make_ci_pdf
+
+    from streamlit.testing.v1 import AppTest
+
     import contacts_tab
-    import inbonds_tab
 
-    def t(key, **values):
-        text = contacts_tab.TEXT["es"][key]
-        return text.format(**values) if values else text
+    monkeypatch.chdir(tmp_path)
+    contacts_tab.get_memory.clear()
+    at = AppTest.from_function(_app, default_timeout=120)
+    at.session_state["_extra"] = [("VRP_ci.pdf", make_ci_pdf("3049251", ["ACME TEST LLC", "100 MAIN STREET", "DALLAS, TX 75201", "US"]))]
+    at.run()
+    at.text_input(key="ct_ready").set_value("11/19/26 1356").run()
+    at.button(key="ct_read_btn").click().run()
+    assert not at.exception
+    grid = _grid(at)
+    assert list(grid["BOL"]) == ["3049251", "3049901", "3049902", "3049903"]
+    assert list(grid["Estado"])[0] == "TX" and list(grid["Nombre"])[0] == ""
+    assert _chips(at)["Todos"] == 4 and _chips(at)["Sin error"] == 3
 
-    assert contacts_tab.ready_parts("11/19/26 1356") == ("11/19/26", "1356")
-    assert contacts_tab.ready_parts("") == ("", "")
-    contact = cr.Contact(key="1", bol="3049901", source_file="x.pdf", pages=[1], carrier="VRP", state="TX")
-    for table in (contacts_tab._table(t, [contact], "11/19/26 1356"), inbonds_tab._table(t, [contact], "11/19/26 1356")):
-        assert list(table.columns)[-2:] == ["Fecha ready", "Hora ready"]
-        assert table.iloc[0]["Fecha ready"] == "11/19/26" and table.iloc[0]["Hora ready"] == "1356"
-        assert "Entrega" not in table.columns
-    # sin READY DATE esas columnas no aparecen
-    assert "Fecha ready" not in contacts_tab._table(t, [contact], "").columns
-    assert contacts_tab._service_text(t, "TX", "11/19/26 1356") == "Service level: 3D · READY DATE: 11/19/26 · 1356"
-    assert contacts_tab._service_text(t, "TX", "") == "Service level: 3D"
+    _review(at, "3049251")
+    assert not [w for w in at.text_input if w.key == "ct_name_3049251"]  # una factura no trae contacto
+    at.button(key="ok_3049251_ok").click().run()
+    assert not at.exception and _chips(at)["Confirmados"] == 1
+    sheet = _sheet(at)
+    assert sheet["B2"].value == 3049251 and sheet["AK2"].value == "3D" and sheet["AB2"].value is None
+
+
+def test_text_boxes_apply_while_typing_without_enter():
+    import inspect
+
+    import streamlit as st
+
+    import contacts_tab
+
+    if "live" in inspect.signature(st.text_input).parameters:
+        assert contacts_tab.LIVE == {"live": "400ms"}
+    else:  # Streamlit viejo: sigue funcionando como antes
+        assert contacts_tab.LIVE == {}
 
 
 def test_fixing_a_bol_to_one_already_in_the_list_keeps_only_one(monkeypatch, tmp_path):
@@ -242,34 +463,33 @@ def test_fixing_a_bol_to_one_already_in_the_list_keeps_only_one(monkeypatch, tmp
     assert any("Se leyeron 3 BOL" in s.value for s in at.success)
 
     # el 3049903 "se leyo mal": al corregirlo a 3049901 (que ya estaba) no debe quedar como un BOL mas
+    _review(at, "3049903")
     at.text_input(key="ct_bol_3049903").set_value("3049901").run()
     at.button(key="doubt_3049903_ok").click().run()
     assert not at.exception
     assert any("Se leyeron 2 BOL" in s.value for s in at.success)
     assert any("BOL repetidos" in i.value and "3049901" in i.value for i in at.info)
-    metrics = {m.label: m.value for m in at.metric}
-    assert metrics["✔ Confirmados"] == "1" and metrics["🟢 Sin error"] == "1"  # queda el corregido y el 3049902
-    (preview,) = [d.value for d in at.dataframe if "Consignee No." in d.value.columns]
-    assert list(preview["BOL"]) == [3049901, 3049902]  # una sola fila por BOL en el Excel
+    assert _chips(at)["Confirmados"] == 1 and _chips(at)["Sin error"] == 1  # queda el corregido y el 3049902
+    assert list(_grid(at)["BOL"]) == ["3049901", "3049902"]  # una sola fila por BOL en el Excel
 
 
-def _preview_columns(at):
-    frames = [d.value for d in at.dataframe if "Consignee No." in d.value.columns]
-    assert len(frames) == 1
-    return list(frames[0].columns)
-
-
-def test_attention_and_service_level_options_change_the_columns_of_the_date(monkeypatch, tmp_path):
+def test_attention_and_service_level_switches_blank_their_columns_and_the_date(monkeypatch, tmp_path):
     at = _read_with_dims(monkeypatch, tmp_path)
-    full = _preview_columns(at)
-    assert {"Nombre", "Teléfono", "Correo"} <= set(full) and any("ervice" in c for c in full)
+    sheet = _sheet(at)
+    assert sheet["AB2"].value == "Jane Testwell" and sheet["AK2"].value == "3D"
 
-    at.checkbox(key="ct_include_attention").uncheck().run()
-    without_attention = _preview_columns(at)
-    assert not ({"Nombre", "Teléfono", "Correo"} & set(without_attention)) and any("ervice" in c for c in without_attention)
-    assert at.checkbox(key="ct_only_verified").proto.disabled  # sin Attention no hay nada que filtrar
+    at.toggle(key="ct_include_attention").set_value(False).run()
+    grid = _grid(at)
+    assert list(grid["Nombre"]) == ["", "", ""] and list(grid["Service"]) == ["3D"] * 3
+    assert at.toggle(key="ct_only_verified").proto.disabled  # sin Attention no hay nada que filtrar
+    sheet = _sheet(at)
+    assert sheet["AB2"].value is None and sheet["AC2"].value is None and sheet["DU2"].value is None
+    assert sheet["AK2"].value == "3D"
 
-    at.checkbox(key="ct_include_service").uncheck().run()
-    bare = _preview_columns(at)
-    assert not any("ervice" in c for c in bare) and bare[0] == "BOL"
+    at.toggle(key="ct_include_service").set_value(False).run()
+    assert list(_grid(at)["Service"]) == ["", "", ""]
+    assert _sheet(at)["AK2"].value is None
     assert not _download_buttons(at)[0].proto.disabled  # solo con el BOL y el READY tambien se descarga
+
+    at.toggle(key="ct_include_attention").set_value(True).run()  # volver a prenderlo trae todo de vuelta
+    assert _sheet(at)["AB2"].value == "Jane Testwell"

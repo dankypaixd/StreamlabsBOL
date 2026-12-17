@@ -251,3 +251,27 @@ def test_format_delivery_accepts_common_ways_of_typing_a_date():
     for bad in ("", "abc", "2/30/26", "13/01/26", "11/27/26 1600"):
         assert de.format_delivery(bad, ready) == ""
     assert de.format_delivery("11/27", "12/30/27 0800") == "11/27/27"  # el ano sale del READY DATE
+
+
+def test_a_late_pod_pushes_the_calculated_delivery_but_not_a_typed_one():
+    row = de.ShipmentRow("1", state="VA")
+    assert de.auto_delivery(row, "11/23/26 0800", push=True) == "11/27/26"
+    typed = de.ShipmentRow("1", state="VA", delivery="11/30/26")
+    blob, results = de.build_workbook([typed], "11/23/26 0800", include_delivery=True, push=True)
+    assert results[0].delivery == "11/30/26"  # lo escrito a mano manda
+    blob, results = de.build_workbook([row], "11/23/26 0800", include_delivery=True, push=True)
+    assert results[0].delivery == "11/27/26"
+
+
+def test_consignee_number_can_be_left_out_of_the_sheet():
+    rows = [de.ShipmentRow("3049901", state="TX", carrier="VRP", consignee="147229")]
+    blob, _ = de.build_workbook(rows, "11/19/26 1356", include_consignee=False)
+    assert load_workbook(io.BytesIO(blob))["DATE"]["T2"].value is None
+    blob, _ = de.build_workbook(rows, "11/19/26 1356")
+    assert load_workbook(io.BytesIO(blob))["DATE"]["T2"].value == "147229"
+
+
+def test_priority_code_is_the_same_on_every_row():
+    blob, _ = de.build_workbook(_rows(), "11/19/26 1356", priority=de.PRIORITY_INBOND)
+    sheet = load_workbook(io.BytesIO(blob))["DATE"]
+    assert [sheet[f"FK{n}"].value for n in (2, 3, 4)] == ["INBD", "INBD", "INBD"]

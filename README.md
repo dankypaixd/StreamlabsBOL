@@ -15,14 +15,14 @@ Aplicación Streamlit para:
 - `streamlit_app.py`: interfaz de la aplicación.
 - `bol_generator.py`: lectura de CI y generación de BOL.
 - `dimension_converter.py`: lectura de archivos VRP/BEX y creación del Excel.
-- `contacts_tab.py`: pestaña “Leer contactos de BOL” (interfaz, capturas, confirmación, descargas).
+- `contacts_tab.py`: pestaña “Contactos y DATE” (interruptores, tabla editable, revisión, descarga).
 - `contact_extractor.py`: OCR del Ship To Attention y del estado (varias lecturas con votación, orientación y enderezado).
 - `contact_review.py`: une las páginas de un BOL, aplica lo aprendido y clasifica en verde / amarillo / rojo.
 - `contact_memory.py`: memoria de contactos confirmados (cifrada, guardada en una rama de GitHub).
 - `service_levels.py`: service level por estado y fecha de entrega con cut-off 0800–1700 (sin fines de semana).
 - `date_export.py`: genera la hoja DATE (198 columnas del template) **sin formato**, lee la columna Barcode del DIMS, arma los mensajes de cut off y el nombre del archivo.
-- `dims_compare.py`: comparación opcional de los BOL de los PDF contra los del DIMS (contactos e Inbonds), con aceptar / ignorar.
-- `inbonds_tab.py`: pestaña “Inbonds” (BOL o Commercial Invoice → estado, service level y `INBD` en la columna FK).
+- `dims_compare.py`: comparación opcional de los BOL de los PDF contra los del DIMS, con aceptar / ignorar.
+- `invoices.py`: lectura de la Commercial Invoice (BOL, estado, carrier); reemplaza la antigua pestaña Inbonds.
 - `assets/SERVICE_LEVELS.csv`: lista estado → días (editable). `assets/DATE_HEADERS.json`: encabezados del template.
 - `packages.txt`: paquetes del sistema para Streamlit Cloud (Tesseract OCR).
 - `assets/BOL_TEMPLATE.pdf`: plantilla de BOL.
@@ -155,6 +155,29 @@ Sin `GITHUB_TOKEN` la memoria usa un archivo local (`.bol_memory/`) que Streamli
 
 **Pruebas.** `python -m pytest tests` (las que usan OCR se omiten si Tesseract no está instalado; no se incluyen
 documentos reales: los PDF de prueba se generan con datos inventados en `tests/synthetic.py`).
+
+## Cambios V10: rediseño
+
+Rama `v10-rediseno` (no toca `main`). Pensado para verse bien en modo claro y oscuro: no fija colores, sigue el tema
+del dispositivo.
+
+- **TIME IN / TIME OUT fijos:** en dimensiones, cada línea sale con `08:00` y `17:00` (también las filas que agregues a
+  mano; una celda vacía vuelve a esos valores). En el Excel se escriben como hora real con formato `hh:mm`.
+- **Todas las tablas se pueden editar**, copiar y pegar (también desde otro Excel). En la tabla de BOL ahora se pueden
+  corregir BOL, ENTRY, PACKING ID y las dos direcciones, y el cambio llega al PDF.
+- **Push por POD:** el READY después de las 17:00 ya corría la entrega un día hábil. Ahora el POD DATE TIME, solo si se
+  escribe y es después de las 17:00, también la corre. Es un solo día aunque se cumplan las dos cosas.
+- **Inbonds ya no es una pestaña:** es el interruptor “Inbonds: poner INBD en Priority Code” (columna FK). Empieza
+  apagado. La pestaña “Contactos y DATE” ahora acepta BOL y Commercial Invoice (la lectura vive en `invoices.py`).
+- **Consignee No.** (columna T) tiene su propio interruptor y también se puede escribir en la tabla.
+- **Checks por fila:** una tabla única con la columna “Incluir”; filtros por estado (Todos, Sin error, Confirmados,
+  Dudosos, Incompletos) y botones Marcar visibles / Quitar visibles / Invertir para varias filas a la vez.
+- **Revisión de dudosos e incompletos:** panel con la captura, las razones, “Usar {BOL}”, Confirmar / Deshacer y
+  “Siguiente por revisar”. Lo escrito a mano en la tabla no se aprende hasta que se confirma en la revisión.
+- **Sin Enter:** READY DATE, POD, nombre del archivo, fecha de entrega y los campos de la revisión se aplican al
+  escribir (`live` de Streamlit; por eso `requirements.txt` pide `streamlit>=1.64`).
+- **Service level a mano:** la columna Service de la tabla se puede cambiar; la fecha de entrega calculada lo respeta.
+- **Descarga de dimensiones en un solo paso** (ya no hay “Preparar Excel”).
 
 ## Cambios V9.1
 

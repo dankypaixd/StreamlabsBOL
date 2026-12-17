@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
 from pathlib import Path
@@ -15,6 +15,8 @@ from openpyxl import load_workbook
 
 DEFAULT_TIMEZONE = "America/Costa_Rica"
 KG_TO_LB = Decimal("2.2046226218")
+TIME_IN = "08:00"  # TIME IN y TIME OUT son siempre estos en cada linea (tambien en las que se agregan a mano)
+TIME_OUT = "17:00"
 
 
 @dataclass(frozen=True)
@@ -44,12 +46,42 @@ class OutputRow:
     scanned_time: str
     rack: str = ""
     hazmat: str = ""
-    time_in: str = ""
-    time_out: str = ""
+    time_in: str = TIME_IN
+    time_out: str = TIME_OUT
 
 
 class DimensionConversionError(ValueError):
     pass
+
+
+_CLOCK_RE = re.compile(r"^\s*(\d{1,2}):?(\d{2})(?::\d{2})?\s*([AaPp])?\.?[Mm]?\.?\s*$")
+
+
+def parse_clock(value: Any) -> time | None:
+    """'08:00', '8:00', '0800', '5:00 PM' o un time de Excel -> time; None si no es una hora."""
+    if isinstance(value, datetime):
+        return value.time().replace(second=0, microsecond=0)
+    if isinstance(value, time):
+        return value.replace(second=0, microsecond=0)
+    match = _CLOCK_RE.match(str(value or ""))
+    if not match:
+        return None
+    hour, minute, meridiem = int(match.group(1)), int(match.group(2)), (match.group(3) or "").upper()
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem == "P" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    return time(hour, minute)
+
+
+def clock_text(value: Any, default: str) -> str:
+    """Hora como 'HH:MM' para la tabla; si esta vacia vuelve al valor fijo (08:00 / 17:00)."""
+    if value is None or str(value).strip() == "":
+        return default
+    parsed = parse_clock(value)
+    return f"{parsed:%H:%M}" if parsed else str(value).strip()
 
 
 def _normalize_header(value: Any) -> str:
@@ -336,6 +368,12 @@ def _copy_row_style(worksheet, source_row: int, target_row: int, max_column: int
         target.protection = copy(source.protection)
 
 
+def _clock_cell(value: str, default: str) -> time | str:
+    """TIME IN / TIME OUT como hora real de Excel (vacio = el valor fijo); si no es una hora, el texto tal cual."""
+    text = clock_text(value, default)
+    return parse_clock(text) or text
+
+
 def create_output_workbook(
     output_rows: Sequence[OutputRow],
     template_path: str | Path,
@@ -366,11 +404,14 @@ def create_output_workbook(
             record.rack or None,
             record.hazmat or None,
             record.scanned_time,
-            record.time_in or None,
-            record.time_out or None,
+            _clock_cell(record.time_in, TIME_IN),
+            _clock_cell(record.time_out, TIME_OUT),
         ]
         for column, value in enumerate(values, start=1):
-            worksheet.cell(row_index, column).value = value
+            cell = worksheet.cell(row_index, column)
+            cell.value = value
+            if column >= 12 and isinstance(value, time):
+                cell.number_format = "hh:mm"  # se ve 08:00 / 17:00 tal cual, y sigue siendo una hora real
 
     # Export a plain value-only range: no Excel tables and no filter dropdowns.
     for table_name in list(worksheet.tables.keys()):

@@ -11,11 +11,13 @@ import streamlit as st
 
 import contacts_tab
 import dims_compare
-import inbonds_tab
 from bol_generator import BolExtractionError, BolRecord, extract_unique_records, generate_bol_pdf
 from dimension_converter import (
+    TIME_IN,
+    TIME_OUT,
     DimensionConversionError,
     OutputRow,
+    clock_text,
     convert_dimension_file,
     create_output_workbook,
 )
@@ -35,9 +37,16 @@ st.set_page_config(
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "es": {
         "app_title": "Generador de BOL y convertidor de dimensiones",
-        "app_version": "Versión 9",
+        "app_version": "Versión 10",
         "interface_controls": "Idioma y apariencia",
         "theme_hint": "El tema (claro u oscuro) sigue el de tu dispositivo. Para cambiarlo: ⋮ arriba a la derecha → Settings → Theme.",
+        "bol_s1": "1 · Commercial Invoice",
+        "bol_s2": "2 · Elige los BOL y revisa los datos",
+        "bol_s3": "3 · Genera el PDF",
+        "dim_s1": "1 · Archivo de dimensiones",
+        "dim_s2": "2 · Revisa y corrige la tabla",
+        "dim_s3": "3 · Descarga",
+        "dim_times_note": "TIME IN siempre es {tin} y TIME OUT {tout} en cada línea (también en las que agregues); puedes cambiarlos en la tabla.",
         "switch_language": "🌐 English",
         "switch_dark": "🌙 Modo oscuro",
         "switch_light": "☀️ Modo claro",
@@ -55,8 +64,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ci_error": "No se pudo analizar el PDF: {error}",
         "bol_table_heading": "BOL reconocidos",
         "bol_table_caption": (
-            "La tabla está ordenada numéricamente por BOL. Puedes editar la dirección final "
-            "y elegir cuáles se incluirán en el PDF."
+            "Todas las columnas se pueden editar (o copiar y pegar desde Excel) y se aplican al escribir. "
+            "Marca cuáles se incluirán en el PDF."
         ),
         "select_all": "Marcar todos",
         "select_none": "Desmarcar todos",
@@ -112,9 +121,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "en": {
         "app_title": "BOL generator and dimensions converter",
-        "app_version": "Version 9",
+        "app_version": "Version 10",
         "interface_controls": "Language and appearance",
         "theme_hint": "The theme (light or dark) follows your device. To change it: ⋮ at the top right → Settings → Theme.",
+        "bol_s1": "1 · Commercial Invoice",
+        "bol_s2": "2 · Pick the BOLs and check the data",
+        "bol_s3": "3 · Generate the PDF",
+        "dim_s1": "1 · Dimensions file",
+        "dim_s2": "2 · Check and fix the table",
+        "dim_s3": "3 · Download",
+        "dim_times_note": "TIME IN is always {tin} and TIME OUT {tout} on every line (also on the ones you add); you can change them in the table.",
         "switch_language": "🌐 Español",
         "switch_dark": "🌙 Dark mode",
         "switch_light": "☀️ Light mode",
@@ -132,8 +148,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ci_error": "The PDF could not be analyzed: {error}",
         "bol_table_heading": "Recognized BOL records",
         "bol_table_caption": (
-            "The table is sorted numerically by BOL. You can edit the final address "
-            "and choose which records will be included in the PDF."
+            "Every column can be edited (or pasted from Excel) and applies as you type. "
+            "Tick which records will be included in the PDF."
         ),
         "select_all": "Select all",
         "select_none": "Clear all",
@@ -192,8 +208,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 
 for _lang, _texts in contacts_tab.TEXT.items():
     TRANSLATIONS[_lang].update(_texts)
-for _lang, _texts in inbonds_tab.TEXT.items():
-    TRANSLATIONS[_lang].update(_texts)
 for _lang, _texts in dims_compare.TEXT.items():
     TRANSLATIONS[_lang].update(_texts)
 
@@ -207,12 +221,17 @@ def t(key: str, **values: Any) -> str:
 
 
 def _apply_layout() -> None:
-    """Solo el ancho de la pagina. Los colores los maneja el tema de Streamlit (claro u oscuro)
-    definido en .streamlit/config.toml, asi todos los componentes quedan legibles en ambos."""
+    """Solo espaciado y formas. Los colores los maneja el tema de Streamlit (claro u oscuro) definido en
+    .streamlit/config.toml y el que elija el dispositivo, asi todos los componentes quedan legibles en ambos.
+    No se fija ningun color aqui."""
     st.markdown(
         """
         <style>
-        .block-container { max-width: 1600px; padding-top: 1.1rem; padding-bottom: 2rem; }
+        .block-container { max-width: 1280px; padding-top: 1.6rem; padding-bottom: 3rem; }
+        h1 { font-size: 1.7rem !important; letter-spacing: -0.01em; padding-bottom: 0; }
+        h4 { font-size: 1.05rem !important; margin-bottom: 0.25rem; }
+        button[role="tab"] { font-weight: 600; }
+        div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -277,22 +296,38 @@ def _selected_bol_records(
     edited: pd.DataFrame,
     records: list[BolRecord],
 ) -> tuple[list[BolRecord], list[str]]:
+    """Los BOL marcados con lo que se haya editado en cualquier columna.
+
+    La fila se une al registro original por su posicion (el indice de la tabla), no por el BOL escrito: asi se puede
+    corregir el BOL, el ENTRY o el PACKING ID y el cambio llega al PDF.
+    """
+    ordered = sorted(records, key=lambda record: _numeric_key(record.air_waybill))
     by_bol = {record.air_waybill: record for record in records}
     selected: list[BolRecord] = []
     invalid: list[str] = []
 
-    for _, row in edited.iterrows():
+    for position, (_, row) in enumerate(edited.iterrows()):
         if not bool(row.get("Generar", False)):
             continue
-        bol = str(row.get("BOL", "")).strip()
-        record = by_bol.get(bol)
+        bol = _text(row.get("BOL"))
+        record = ordered[position] if position < len(ordered) else by_bol.get(bol)
         if record is None:
             continue
         destination = _address_lines(row.get("DIRECCIÓN PARA EL BOL"))
         if not destination:
-            invalid.append(bol)
+            invalid.append(bol or record.air_waybill)
             continue
-        selected.append(replace(record, ship_to_lines=destination))
+        original = _address_lines(row.get("DIRECCIÓN ORIGINAL")) or record.original_ship_to_lines
+        selected.append(
+            replace(
+                record,
+                air_waybill=bol or record.air_waybill,
+                heart_order=_text(row.get("ENTRY")),
+                packing_id=_text(row.get("PACKING ID")),
+                original_ship_to_lines=original,
+                ship_to_lines=destination,
+            )
+        )
 
     selected.sort(key=lambda record: _numeric_key(record.air_waybill))
     return selected, invalid
@@ -363,8 +398,8 @@ def _edited_dimension_rows(edited: pd.DataFrame) -> list[OutputRow]:
                 rack=_text(row.get("RACK")),
                 hazmat=_text(row.get("HAZMAT")),
                 scanned_time=_text(row.get("Scanned Time")),
-                time_in=_text(row.get("TIME IN")),
-                time_out=_text(row.get("TIME OUT")),
+                time_in=clock_text(row.get("TIME IN"), TIME_IN),
+                time_out=clock_text(row.get("TIME OUT"), TIME_OUT),
             )
         )
     rows.sort(key=lambda record: (_numeric_key(record.barcode), _numeric_key(record.trailer)))
@@ -373,13 +408,10 @@ def _edited_dimension_rows(edited: pd.DataFrame) -> list[OutputRow]:
 
 _apply_layout()
 
-st.title(t("app_title"))
-version_col, spacer_col = st.columns([1, 7])
-with version_col:
+title_col, language_col = st.columns([6, 1.4], vertical_alignment="center")
+with title_col:
+    st.title(t("app_title"))
     st.caption(t("app_version"))
-
-st.markdown(f"#### {t('interface_controls')}")
-language_col, control_spacer = st.columns([1.6, 6.4])
 with language_col:
     st.button(
         t("switch_language"),
@@ -388,337 +420,327 @@ with language_col:
         on_click=_toggle_language,
         type="secondary",
     )
-with control_spacer:
-    st.caption(t("theme_hint"))
 
-st.divider()
-
-bol_tab, dimensions_tab, contacts_ui_tab, inbonds_ui_tab = st.tabs(
-    [t("tab_bol"), t("tab_dimensions"), t("tab_contacts"), t("tab_inbonds")]
-)
+bol_tab, dimensions_tab, contacts_ui_tab = st.tabs([t("tab_bol"), t("tab_dimensions"), t("tab_contacts")])
 
 
 with bol_tab:
     st.subheader(t("bol_heading"))
     st.write(t("bol_intro"))
 
-    ci_file = st.file_uploader(
-        t("upload_ci"),
-        type=["pdf"],
-        key="ci_pdf",
-    )
+    with st.container(border=True):
+        st.markdown(f"#### {t('bol_s1')}")
+        ci_file = st.file_uploader(
+            t("upload_ci"),
+            type=["pdf"],
+            key="ci_pdf",
+        )
+
+        if ci_file is not None:
+            ci_bytes = ci_file.getvalue()
+            ci_hash = sha256(ci_bytes).hexdigest()[:16]
+            records_key = f"records_{ci_hash}"
+            table_key = f"bol_table_{ci_hash}"
+            editor_key = f"bol_editor_{ci_hash}"
+
+            if st.button(
+                t("analyze_ci"),
+                type="primary",
+                use_container_width=True,
+                key=f"analyze_ci_{ci_hash}",
+            ):
+                try:
+                    with st.spinner(t("reading_ci")):
+                        records = extract_unique_records(ci_bytes)
+                        records = sorted(records, key=lambda record: _numeric_key(record.air_waybill))
+                        st.session_state[records_key] = records
+                        st.session_state[table_key] = _bol_dataframe(records)
+                        st.session_state.pop(editor_key, None)
+                    st.success(t("recognized_bols", count=len(records)))
+                except BolExtractionError as error:
+                    st.error(str(error))
+                except Exception as error:
+                    st.error(t("ci_error", error=error))
+
 
     if ci_file is not None:
-        ci_bytes = ci_file.getvalue()
-        ci_hash = sha256(ci_bytes).hexdigest()[:16]
-        records_key = f"records_{ci_hash}"
-        table_key = f"bol_table_{ci_hash}"
-        editor_key = f"bol_editor_{ci_hash}"
-
-        if st.button(
-            t("analyze_ci"),
-            type="primary",
-            use_container_width=True,
-            key=f"analyze_ci_{ci_hash}",
-        ):
-            try:
-                with st.spinner(t("reading_ci")):
-                    records = extract_unique_records(ci_bytes)
-                    records = sorted(records, key=lambda record: _numeric_key(record.air_waybill))
-                    st.session_state[records_key] = records
-                    st.session_state[table_key] = _bol_dataframe(records)
-                    st.session_state.pop(editor_key, None)
-                st.success(t("recognized_bols", count=len(records)))
-            except BolExtractionError as error:
-                st.error(str(error))
-            except Exception as error:
-                st.error(t("ci_error", error=error))
-
         records: list[BolRecord] = st.session_state.get(records_key, [])
         if records:
             if table_key not in st.session_state:
                 st.session_state[table_key] = _bol_dataframe(records)
 
-            st.markdown(f"#### {t('bol_table_heading')}")
-            st.caption(t("bol_table_caption"))
+            with st.container(border=True):
+                st.markdown(f"#### {t('bol_s2')}")
+                st.caption(t("bol_table_caption"))
 
-            all_col, none_col, count_col = st.columns([1, 1, 2])
-            with all_col:
-                if st.button(
-                    t("select_all"),
+                all_col, none_col, count_col = st.columns([1, 1, 2])
+                with all_col:
+                    if st.button(
+                        t("select_all"),
+                        use_container_width=True,
+                        key=f"all_{ci_hash}",
+                    ):
+                        table = st.session_state[table_key].copy()
+                        table["Generar"] = True
+                        st.session_state[table_key] = table
+                        st.session_state.pop(editor_key, None)
+                        st.rerun()
+                with none_col:
+                    if st.button(
+                        t("select_none"),
+                        use_container_width=True,
+                        key=f"none_{ci_hash}",
+                    ):
+                        table = st.session_state[table_key].copy()
+                        table["Generar"] = False
+                        st.session_state[table_key] = table
+                        st.session_state.pop(editor_key, None)
+                        st.rerun()
+
+                edited_bol_table = st.data_editor(
+                    st.session_state[table_key],
+                    key=editor_key,
                     use_container_width=True,
-                    key=f"all_{ci_hash}",
-                ):
-                    table = st.session_state[table_key].copy()
-                    table["Generar"] = True
-                    st.session_state[table_key] = table
-                    st.session_state.pop(editor_key, None)
-                    st.rerun()
-            with none_col:
-                if st.button(
-                    t("select_none"),
-                    use_container_width=True,
-                    key=f"none_{ci_hash}",
-                ):
-                    table = st.session_state[table_key].copy()
-                    table["Generar"] = False
-                    st.session_state[table_key] = table
-                    st.session_state.pop(editor_key, None)
-                    st.rerun()
-
-            edited_bol_table = st.data_editor(
-                st.session_state[table_key],
-                key=editor_key,
-                use_container_width=True,
-                hide_index=True,
-                num_rows="fixed",
-                height=560,
-                row_height=82,
-                disabled=["BOL", "ENTRY", "PACKING ID", "DIRECCIÓN ORIGINAL"],
-                column_config={
-                    "Generar": st.column_config.CheckboxColumn(
-                        t("generate_column"), width="small"
-                    ),
-                    "BOL": st.column_config.TextColumn("BOL", width="small"),
-                    "ENTRY": st.column_config.TextColumn("ENTRY", width="small"),
-                    "PACKING ID": st.column_config.TextColumn("PACKING ID", width="medium"),
-                    "DIRECCIÓN ORIGINAL": st.column_config.TextColumn(
-                        t("original_address"), width="large"
-                    ),
-                    "DIRECCIÓN PARA EL BOL": st.column_config.TextColumn(
-                        t("bol_address"), width="large"
-                    ),
-                },
-            )
-            st.session_state[table_key] = edited_bol_table.copy()
-
-            selected_records, invalid_addresses = _selected_bol_records(edited_bol_table, records)
-            count_col.info(
-                t("selected_count", selected=len(selected_records), total=len(records))
-            )
-
-            if invalid_addresses:
-                st.warning(t("missing_address", items=", ".join(invalid_addresses)))
-
-            bol_filename_input = st.text_input(
-                t("filename_optional"),
-                key=f"bol_filename_{ci_hash}",
-                placeholder="BOLS_GENERADOS",
-                help=t("filename_help_pdf"),
-            )
-            bol_filename = _safe_filename(
-                bol_filename_input,
-                default_stem="BOLS_GENERADOS",
-                extension=".pdf",
-            )
-
-            if st.button(
-                t("generate_selected_bols"),
-                type="primary",
-                use_container_width=True,
-                disabled=not selected_records or bool(invalid_addresses),
-                key=f"generate_bol_{ci_hash}",
-            ):
-                try:
-                    with st.spinner(t("generating_pdf")):
-                        output_pdf = generate_bol_pdf(selected_records, BOL_TEMPLATE)
-                    st.session_state[f"bol_output_{ci_hash}"] = output_pdf
-                    st.success(t("pdf_generated", count=len(selected_records)))
-                except Exception as error:
-                    st.error(t("pdf_error", error=error))
-
-            output_pdf = st.session_state.get(f"bol_output_{ci_hash}")
-            if output_pdf:
-                st.download_button(
-                    t("download_file", filename=bol_filename),
-                    data=output_pdf,
-                    file_name=bol_filename,
-                    mime="application/pdf",
-                    use_container_width=True,
-                    key=f"download_bol_{ci_hash}",
+                    hide_index=True,
+                    num_rows="fixed",
+                    height=560,
+                    row_height=82,
+                    column_config={
+                        "Generar": st.column_config.CheckboxColumn(
+                            t("generate_column"), width="small"
+                        ),
+                        "BOL": st.column_config.TextColumn("BOL", width="small"),
+                        "ENTRY": st.column_config.TextColumn("ENTRY", width="small"),
+                        "PACKING ID": st.column_config.TextColumn("PACKING ID", width="medium"),
+                        "DIRECCIÓN ORIGINAL": st.column_config.TextColumn(
+                            t("original_address"), width="large"
+                        ),
+                        "DIRECCIÓN PARA EL BOL": st.column_config.TextColumn(
+                            t("bol_address"), width="large"
+                        ),
+                    },
                 )
+                st.session_state[table_key] = edited_bol_table.copy()
+
+                selected_records, invalid_addresses = _selected_bol_records(edited_bol_table, records)
+                count_col.info(
+                    t("selected_count", selected=len(selected_records), total=len(records))
+                )
+
+                if invalid_addresses:
+                    st.warning(t("missing_address", items=", ".join(invalid_addresses)))
+
+
+            with st.container(border=True):
+                st.markdown(f"#### {t('bol_s3')}")
+                bol_filename_input = st.text_input(
+                    t("filename_optional"),
+                    key=f"bol_filename_{ci_hash}",
+                    placeholder="BOLS_GENERADOS",
+                    help=t("filename_help_pdf"),
+                )
+                bol_filename = _safe_filename(
+                    bol_filename_input,
+                    default_stem="BOLS_GENERADOS",
+                    extension=".pdf",
+                )
+
+                if st.button(
+                    t("generate_selected_bols"),
+                    type="primary",
+                    use_container_width=True,
+                    disabled=not selected_records or bool(invalid_addresses),
+                    key=f"generate_bol_{ci_hash}",
+                ):
+                    try:
+                        with st.spinner(t("generating_pdf")):
+                            output_pdf = generate_bol_pdf(selected_records, BOL_TEMPLATE)
+                        st.session_state[f"bol_output_{ci_hash}"] = output_pdf
+                        st.success(t("pdf_generated", count=len(selected_records)))
+                    except Exception as error:
+                        st.error(t("pdf_error", error=error))
+
+                output_pdf = st.session_state.get(f"bol_output_{ci_hash}")
+                if output_pdf:
+                    st.download_button(
+                        t("download_file", filename=bol_filename),
+                        data=output_pdf,
+                        file_name=bol_filename,
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key=f"download_bol_{ci_hash}",
+                    )
 
 
 with dimensions_tab:
     st.subheader(t("dimensions_heading"))
     st.write(t("dimensions_intro"))
 
-    dimension_file = st.file_uploader(
-        t("upload_dimensions"),
-        type=["xlsx", "xls"],
-        key="dimension_file",
-    )
+    with st.container(border=True):
+        st.markdown(f"#### {t('dim_s1')}")
+        dimension_file = st.file_uploader(
+            t("upload_dimensions"),
+            type=["xlsx", "xls"],
+            key="dimension_file",
+        )
+
+        if dimension_file is not None:
+            dimension_bytes = dimension_file.getvalue()
+            dimension_hash = sha256(dimension_bytes).hexdigest()[:16]
+            groups_key = f"dimension_groups_{dimension_hash}"
+            table_key = f"dimension_table_{dimension_hash}"
+            original_key = f"dimension_original_{dimension_hash}"
+            editor_key = f"dimension_editor_{dimension_hash}"
+
+            if st.button(
+                t("analyze_dimensions"),
+                type="primary",
+                use_container_width=True,
+                key=f"analyze_dimensions_{dimension_hash}",
+            ):
+                try:
+                    with st.spinner(t("reading_dimensions")):
+                        _, groups, output_rows = convert_dimension_file(
+                            dimension_bytes,
+                            dimension_file.name,
+                            DIMENSIONS_TEMPLATE,
+                        )
+                        table = _dimension_dataframe(output_rows)
+                        st.session_state[groups_key] = groups
+                        st.session_state[table_key] = table
+                        st.session_state[original_key] = table.copy(deep=True)
+                        st.session_state.pop(editor_key, None)
+                    source_types = ", ".join(sorted({group.source_type for group in groups}))
+                    st.success(
+                        t(
+                            "format_detected",
+                            types=source_types,
+                            trackings=len(groups),
+                            pallets=len(output_rows),
+                        )
+                    )
+                except DimensionConversionError as error:
+                    st.error(str(error))
+                except Exception as error:
+                    st.error(t("dimensions_error", error=error))
+
 
     if dimension_file is not None:
-        dimension_bytes = dimension_file.getvalue()
-        dimension_hash = sha256(dimension_bytes).hexdigest()[:16]
-        groups_key = f"dimension_groups_{dimension_hash}"
-        table_key = f"dimension_table_{dimension_hash}"
-        original_key = f"dimension_original_{dimension_hash}"
-        editor_key = f"dimension_editor_{dimension_hash}"
-
-        if st.button(
-            t("analyze_dimensions"),
-            type="primary",
-            use_container_width=True,
-            key=f"analyze_dimensions_{dimension_hash}",
-        ):
-            try:
-                with st.spinner(t("reading_dimensions")):
-                    _, groups, output_rows = convert_dimension_file(
-                        dimension_bytes,
-                        dimension_file.name,
-                        DIMENSIONS_TEMPLATE,
-                    )
-                    table = _dimension_dataframe(output_rows)
-                    st.session_state[groups_key] = groups
-                    st.session_state[table_key] = table
-                    st.session_state[original_key] = table.copy(deep=True)
-                    st.session_state.pop(editor_key, None)
-                source_types = ", ".join(sorted({group.source_type for group in groups}))
-                st.success(
-                    t(
-                        "format_detected",
-                        types=source_types,
-                        trackings=len(groups),
-                        pallets=len(output_rows),
-                    )
-                )
-            except DimensionConversionError as error:
-                st.error(str(error))
-            except Exception as error:
-                st.error(t("dimensions_error", error=error))
-
         if table_key in st.session_state:
-            st.markdown(f"#### {t('editable_table')}")
-            st.caption(t("editable_caption"))
+            with st.container(border=True):
+                st.markdown(f"#### {t('dim_s2')}")
+                st.caption(t("editable_caption"))
 
-            all_col, none_col, reset_col, summary_col = st.columns([1, 1, 1, 3])
-            with all_col:
-                if st.button(
-                    t("select_all"),
-                    use_container_width=True,
-                    key=f"dimension_all_{dimension_hash}",
-                ):
-                    table = st.session_state[table_key].copy(deep=True)
-                    table["Generar"] = True
-                    st.session_state[table_key] = table
-                    st.session_state.pop(editor_key, None)
-                    st.rerun()
-            with none_col:
-                if st.button(
-                    t("select_none"),
-                    use_container_width=True,
-                    key=f"dimension_none_{dimension_hash}",
-                ):
-                    table = st.session_state[table_key].copy(deep=True)
-                    table["Generar"] = False
-                    st.session_state[table_key] = table
-                    st.session_state.pop(editor_key, None)
-                    st.rerun()
-            with reset_col:
-                if st.button(
-                    t("reset_table"),
-                    use_container_width=True,
-                    key=f"dimension_reset_{dimension_hash}",
-                ):
-                    st.session_state[table_key] = st.session_state[original_key].copy(deep=True)
-                    st.session_state.pop(editor_key, None)
-                    st.rerun()
-
-            edited_dimension_table = st.data_editor(
-                st.session_state[table_key],
-                key=editor_key,
-                use_container_width=True,
-                hide_index=True,
-                num_rows="dynamic",
-                height=600,
-                row_height=36,
-                column_config={
-                    "Generar": st.column_config.CheckboxColumn(
-                        t("generate_column"),
-                        width="small",
-                        default=True,
-                        help=t("exclude_row_help"),
-                    ),
-                    "CARRIER": st.column_config.TextColumn("CARRIER", width="small"),
-                    "TRAILER": st.column_config.TextColumn("TRAILER", width="small"),
-                    "Barcode": st.column_config.TextColumn("Barcode", width="small"),
-                    "Length": st.column_config.NumberColumn("Length", step=1, format="%d"),
-                    "Width": st.column_config.NumberColumn("Width", step=1, format="%d"),
-                    "Height": st.column_config.NumberColumn("Height", step=1, format="%d"),
-                    "Actual Weight": st.column_config.NumberColumn(
-                        "Actual Weight", step=1, format="%d"
-                    ),
-                    "BOX": st.column_config.NumberColumn("BOX", step=1, format="%d"),
-                    "RACK": st.column_config.TextColumn("RACK", width="small"),
-                    "HAZMAT": st.column_config.TextColumn("HAZMAT", width="small"),
-                    "Scanned Time": st.column_config.TextColumn(
-                        "Scanned Time", width="medium"
-                    ),
-                    "TIME IN": st.column_config.TextColumn("TIME IN", width="small"),
-                    "TIME OUT": st.column_config.TextColumn("TIME OUT", width="small"),
-                },
-            )
-
-            try:
-                edited_rows = _edited_dimension_rows(edited_dimension_table)
-                summary_col.info(t("selected_rows", count=len(edited_rows)))
-                export_key = f"dimension_export_{dimension_hash}"
-                table_fingerprint = sha256(
-                    edited_dimension_table.fillna("").to_csv(index=False).encode("utf-8")
-                ).hexdigest()
-
-                dimensions_filename_input = st.text_input(
-                    t("filename_optional"),
-                    key=f"dimensions_filename_{dimension_hash}",
-                    placeholder="DIMENSIONES_CONVERTIDAS",
-                    help=t("filename_help_xlsx"),
-                )
-                dimensions_filename = _safe_filename(
-                    dimensions_filename_input,
-                    default_stem="DIMENSIONES_CONVERTIDAS",
-                    extension=".xlsx",
-                )
-
-                if not edited_rows:
-                    st.warning(t("no_rows"))
-                else:
+                all_col, none_col, reset_col, summary_col = st.columns([1, 1, 1, 3])
+                with all_col:
                     if st.button(
-                        t("prepare_excel"),
-                        type="primary",
+                        t("select_all"),
                         use_container_width=True,
-                        key=f"prepare_excel_{dimension_hash}",
+                        key=f"dimension_all_{dimension_hash}",
                     ):
-                        st.session_state[export_key] = (
-                            table_fingerprint,
-                            create_output_workbook(edited_rows, DIMENSIONS_TEMPLATE),
-                        )
-                        st.success(t("excel_prepared"))
+                        table = st.session_state[table_key].copy(deep=True)
+                        table["Generar"] = True
+                        st.session_state[table_key] = table
+                        st.session_state.pop(editor_key, None)
+                        st.rerun()
+                with none_col:
+                    if st.button(
+                        t("select_none"),
+                        use_container_width=True,
+                        key=f"dimension_none_{dimension_hash}",
+                    ):
+                        table = st.session_state[table_key].copy(deep=True)
+                        table["Generar"] = False
+                        st.session_state[table_key] = table
+                        st.session_state.pop(editor_key, None)
+                        st.rerun()
+                with reset_col:
+                    if st.button(
+                        t("reset_table"),
+                        use_container_width=True,
+                        key=f"dimension_reset_{dimension_hash}",
+                    ):
+                        st.session_state[table_key] = st.session_state[original_key].copy(deep=True)
+                        st.session_state.pop(editor_key, None)
+                        st.rerun()
 
-                    prepared = st.session_state.get(export_key)
-                    if prepared and prepared[0] == table_fingerprint:
+                edited_dimension_table = st.data_editor(
+                    st.session_state[table_key],
+                    key=editor_key,
+                    use_container_width=True,
+                    hide_index=True,
+                    num_rows="dynamic",
+                    height=600,
+                    row_height=36,
+                    column_config={
+                        "Generar": st.column_config.CheckboxColumn(
+                            t("generate_column"),
+                            width="small",
+                            default=True,
+                            help=t("exclude_row_help"),
+                        ),
+                        "CARRIER": st.column_config.TextColumn("CARRIER", width="small"),
+                        "TRAILER": st.column_config.TextColumn("TRAILER", width="small"),
+                        "Barcode": st.column_config.TextColumn("Barcode", width="small"),
+                        "Length": st.column_config.NumberColumn("Length", step=1, format="%d"),
+                        "Width": st.column_config.NumberColumn("Width", step=1, format="%d"),
+                        "Height": st.column_config.NumberColumn("Height", step=1, format="%d"),
+                        "Actual Weight": st.column_config.NumberColumn(
+                            "Actual Weight", step=1, format="%d"
+                        ),
+                        "BOX": st.column_config.NumberColumn("BOX", step=1, format="%d"),
+                        "RACK": st.column_config.TextColumn("RACK", width="small"),
+                        "HAZMAT": st.column_config.TextColumn("HAZMAT", width="small"),
+                        "Scanned Time": st.column_config.TextColumn(
+                            "Scanned Time", width="medium"
+                        ),
+                        "TIME IN": st.column_config.TextColumn("TIME IN", width="small", default=TIME_IN),
+                        "TIME OUT": st.column_config.TextColumn("TIME OUT", width="small", default=TIME_OUT),
+                    },
+                )
+
+                try:
+                    edited_rows = _edited_dimension_rows(edited_dimension_table)
+                    summary_col.info(t("selected_rows", count=len(edited_rows)))
+
+                    st.divider()
+                    st.markdown(f"#### {t('dim_s3')}")
+                    st.caption(t("dim_times_note", tin=TIME_IN, tout=TIME_OUT))
+                    dimensions_filename_input = st.text_input(
+                        t("filename_optional"),
+                        key=f"dimensions_filename_{dimension_hash}",
+                        placeholder="DIMENSIONES_CONVERTIDAS",
+                        help=t("filename_help_xlsx"),
+                    )
+                    dimensions_filename = _safe_filename(
+                        dimensions_filename_input,
+                        default_stem="DIMENSIONES_CONVERTIDAS",
+                        extension=".xlsx",
+                    )
+
+                    if not edited_rows:
+                        st.warning(t("no_rows"))
+                    else:
+                        # El Excel se arma con lo que hay en la tabla en este momento: un solo boton, sin "preparar".
                         st.download_button(
                             t("download_file", filename=dimensions_filename),
-                            data=prepared[1],
+                            data=create_output_workbook(edited_rows, DIMENSIONS_TEMPLATE),
                             file_name=dimensions_filename,
                             mime=(
                                 "application/vnd.openxmlformats-officedocument."
                                 "spreadsheetml.sheet"
                             ),
+                            type="primary",
                             use_container_width=True,
                             key=f"download_dimensions_{dimension_hash}",
                             on_click="ignore",
                         )
-                    elif prepared:
-                        st.info(t("table_changed"))
-            except Exception as error:
-                st.error(t("edited_values_error", error=error))
+                except Exception as error:
+                    st.error(t("edited_values_error", error=error))
 
 
 with contacts_ui_tab:
     contacts_tab.render(t)
 
 
-with inbonds_ui_tab:
-    inbonds_tab.render(t)
+st.caption(t("theme_hint"))

@@ -5,6 +5,8 @@ Reglas (confirmadas por el usuario):
 * La fecha de entrega se mide desde el READY DATE (DATA!N2, "MM/DD/YY HHMM").
 * Cut-off 08:00 - 17:00. Dentro del cut-off, ese mismo dia es el dia 0.
   Despues de las 17:00 el dia 0 es el siguiente dia habil.
+* El POD DATE TIME, si se ingresa y es despues de las 17:00, tambien corre el dia 0 un dia habil. Es un solo
+  "push" de un dia: si el READY y el POD pasan de las 17:00, igual se corre solo un dia.
 * Los fines de semana no se cuentan.
 * La fecha de entrega se escribe MM/DD/YY.
 
@@ -141,9 +143,10 @@ def next_business_day(day: date, holidays: frozenset[date] = HOLIDAYS) -> date:
     return day
 
 
-def day_zero(ready: datetime, holidays: frozenset[date] = HOLIDAYS) -> date:
+def day_zero(ready: datetime, holidays: frozenset[date] = HOLIDAYS, push: bool = False) -> date:
+    """Dia 0: el del READY DATE; el siguiente dia habil si el READY pasa de las 17:00 o si hay `push` (POD)."""
     day = ready.date()
-    if ready.time() > CUTOFF_END:
+    if push or ready.time() > CUTOFF_END:
         day += timedelta(days=1)
     return next_business_day(day, holidays)
 
@@ -152,6 +155,35 @@ def is_after_cutoff(ready: datetime | str | None) -> bool:
     """True si el READY DATE es despues de las 17:00 (fuera del cut-off): el dia 0 se corre un dia habil."""
     parsed = parse_ready(ready)
     return bool(parsed and parsed.time() > CUTOFF_END)
+
+
+_TIME_ONLY_RE = re.compile(r"^\s*(\d{1,2}):?(\d{2})\s*$")
+
+
+def pod_time(pod: datetime | str | None) -> time | None:
+    """Hora del POD DATE TIME ('11/20/26 1830' o solo '1830'); None si esta vacio o no se entiende."""
+    parsed = parse_ready(pod)
+    if parsed is not None:
+        return parsed.time()
+    match = _TIME_ONLY_RE.match(str(pod or ""))
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    return time(hour, minute) if hour < 24 and minute < 60 else None
+
+
+def is_pod_after_cutoff(pod: datetime | str | None) -> bool:
+    """True solo si el POD esta ingresado y su hora es despues de las 17:00 (un POD vacio nunca cuenta)."""
+    at = pod_time(pod)
+    return bool(at and at > CUTOFF_END)
+
+
+def needs_push(ready: datetime | str | None, pod: datetime | str | None = "") -> bool:
+    """True si hay que correr el dia 0 un dia habil: READY despues de las 17:00 o POD ingresado despues de las 17:00.
+
+    Es un solo push de un dia aunque se cumplan las dos cosas.
+    """
+    return is_after_cutoff(ready) or is_pod_after_cutoff(pod)
 
 
 def add_business_days(start: date, days: int, holidays: frozenset[date] = HOLIDAYS) -> date:
@@ -164,33 +196,38 @@ def add_business_days(start: date, days: int, holidays: frozenset[date] = HOLIDA
     return current
 
 
-def delivery_date(ready: datetime, days: int, holidays: frozenset[date] = HOLIDAYS) -> date:
-    return add_business_days(day_zero(ready, holidays), days, holidays)
+def delivery_date(ready: datetime, days: int, holidays: frozenset[date] = HOLIDAYS, push: bool = False) -> date:
+    return add_business_days(day_zero(ready, holidays, push), days, holidays)
 
 
 def format_mmddyy(day: date) -> str:
     return day.strftime("%m/%d/%y")
 
 
-def delivery_text(ready: datetime | str | None, state: str | None) -> str:
-    """Fecha de entrega 'MM/DD/YY' o '' si falta el ready date o el estado."""
+def delivery_text(
+    ready: datetime | str | None, state: str | None, push: bool = False, days: int | None = None,
+) -> str:
+    """Fecha de entrega 'MM/DD/YY' o '' si falta el ready date o el estado. `push` corre el dia 0 un dia habil.
+
+    `days` (opcional) reemplaza los dias del service level del estado (cuando la persona escribio otro).
+    """
+    parsed = parse_ready(ready)
+    days = service_days(state) if days is None else days
+    if parsed is None or days is None:
+        return ""
+    return format_mmddyy(delivery_date(parsed, days, push=push))
+
+
+def explain(ready: datetime | str | None, state: str | None, push: bool = False) -> str:
     parsed = parse_ready(ready)
     days = service_days(state)
     if parsed is None or days is None:
         return ""
-    return format_mmddyy(delivery_date(parsed, days))
-
-
-def explain(ready: datetime | str | None, state: str | None) -> str:
-    parsed = parse_ready(ready)
-    days = service_days(state)
-    if parsed is None or days is None:
-        return ""
-    zero = day_zero(parsed)
+    zero = day_zero(parsed, push=push)
     when = "dentro del cut-off" if CUTOFF_START <= parsed.time() <= CUTOFF_END else (
         "despues del cut-off" if parsed.time() > CUTOFF_END else "antes del cut-off"
     )
     return (
         f"Ready {parsed:%m/%d/%y %H:%M} ({when}) -> dia 0 = {format_mmddyy(zero)}, "
-        f"{days}D -> {format_mmddyy(delivery_date(parsed, days))}"
+        f"{days}D -> {format_mmddyy(delivery_date(parsed, days, push=push))}"
     )
