@@ -171,9 +171,11 @@ del dispositivo.
   apagado. La pestaña “Contactos y DATE” ahora acepta BOL y Commercial Invoice (la lectura vive en `invoices.py`).
 - **Consignee No.** (columna T) tiene su propio interruptor y también se puede escribir en la tabla.
 - **Checks por fila:** una tabla única con la columna “Incluir”; filtros por estado (Todos, Sin error, Confirmados,
-  Dudosos, Incompletos) y botones Marcar visibles / Quitar visibles / Invertir para varias filas a la vez.
-- **Revisión de dudosos e incompletos:** panel con la captura, las razones, “Usar {BOL}”, Confirmar / Deshacer y
-  “Siguiente por revisar”. Lo escrito a mano en la tabla no se aprende hasta que se confirma en la revisión.
+  Dudosos, Incompletos) y, a la vista, Marcar visibles / Quitar visibles. Invertir, Confirmar los verdes y Recalcular
+  service y entrega están en “Más acciones”. La tabla solo muestra las columnas cuyo interruptor está encendido.
+- **Revisión de dudosos e incompletos:** debajo de la tabla se abre sola la primera por revisar, con la captura, las
+  razones, “Usar {BOL}” y Confirmar / Deshacer; “Siguiente por revisar” pasa a la que sigue y la lista permite abrir
+  cualquier BOL (elegir “—” la cierra). Lo escrito a mano en la tabla no se aprende hasta que se confirma en la revisión.
 - **Sin Enter:** READY DATE, POD, nombre del archivo, fecha de entrega y los campos de la revisión se aplican al
   escribir (`live` de Streamlit; por eso `requirements.txt` pide `streamlit>=1.64`).
 - **Service level a mano:** la columna Service de la tabla se puede cambiar; la fecha de entrega calculada lo respeta.
