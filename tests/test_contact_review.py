@@ -37,7 +37,8 @@ def test_green_doubt_red():
     got = {c.bol: c for c in build([clean, doubtful, no_phone, empty])}
     assert got["3049901"].status == "ok"
     assert got["3049902"].status == "doubt" and "lowagree:email" in got["3049902"].reasons
-    assert got["3049903"].status == "fail" and "missing:phone" in got["3049903"].reasons
+    # Sin telefono no es un error: nombre, correo y telefono son opcionales
+    assert got["3049903"].status == "ok" and not [r for r in got["3049903"].reasons if r.startswith(("missing", "lowagree"))]
     # Un Ship To Attention vacio es normal: verde, con nombre, correo y telefono en blanco
     assert got["3049904"].status == "ok" and "empty_block" in got["3049904"].reasons
     assert (got["3049904"].name, got["3049904"].email, got["3049904"].phone) == ("", "", "")
@@ -66,10 +67,10 @@ def test_empty_block_survives_a_manual_review_only_while_it_stays_empty():
     again = cr.reclassify(contact, None)  # se abre y se guarda sin escribir nada
     assert again.status == "ok" and "empty_block" in again.reasons
 
-    again.name = "Jane Testwell"  # ya hay un dato: deja de ser un bloque vacio y falta el resto
+    again.name = "Jane Testwell"  # ya hay un dato: deja de ser un bloque vacio, pero el resto sigue siendo opcional
     partial = cr.reclassify(again, None)
-    assert partial.status == "fail" and "empty_block" not in partial.reasons
-    assert "missing:email" in partial.reasons and "missing:phone" in partial.reasons
+    assert partial.status == "ok" and "empty_block" not in partial.reasons
+    assert not [r for r in partial.reasons if r.startswith(("missing", "lowagree"))]
 
 
 def test_zip_state_mismatch_and_derived_state_are_never_green():
@@ -313,3 +314,33 @@ def test_the_tracking_row_of_a_continuation_page_is_not_compared_with_the_bol():
     assert got.status == "ok" and not [r for r in got.reasons if r.startswith("tracking")]
     # sin "Page n OF m" se compara como antes
     assert build([page(1, bol="98100010", tracking_value="98100018")])[0].status == "doubt"
+
+
+def test_name_email_and_phone_are_optional_but_what_is_read_must_be_valid():
+    only_email = page(1, name="", phone="")
+    only_email.name = FieldRead()
+    only_email.phone = FieldRead()
+    only_name = page(2, bol="3049902", email="", phone="")
+    only_name.email = FieldRead()
+    only_name.phone = FieldRead()
+    nothing = page(3, bol="3049903", name="", email="", phone="")  # ni siquiera marcado como bloque vacio
+    for blank in ("name", "email", "phone"):
+        setattr(nothing, blank, FieldRead())
+    bad_phone = page(4, bol="3049904", phone="1145")  # se leyo algo, pero no es un telefono
+    got = {c.bol: c for c in build([only_email, only_name, nothing, bad_phone])}
+    for bol in ("3049901", "3049902", "3049903"):
+        assert got[bol].status == "ok", (bol, got[bol].reasons)
+        assert not [r for r in got[bol].reasons if r.startswith(("missing", "lowagree"))]
+    assert got["3049904"].status == "fail" and "invalid:phone" in got["3049904"].reasons
+    # el BOL y el estado si siguen siendo obligatorios
+    no_bol = page(5, bol="")
+    assert build([no_bol])[0].status == "fail"
+
+
+def test_a_low_confidence_read_of_a_present_field_still_asks_for_review():
+    shaky = page(1, name="", phone="")
+    shaky.name = FieldRead()
+    shaky.phone = FieldRead()
+    shaky.email = field("jane.testwell@example.com", 0.5)
+    got = build([shaky])[0]
+    assert got.status == "doubt" and "lowagree:email" in got.reasons

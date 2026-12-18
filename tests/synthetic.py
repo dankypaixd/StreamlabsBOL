@@ -1,7 +1,11 @@
 """PDF de BOL sintetico (datos inventados) para probar la lectura sin usar documentos reales."""
 from __future__ import annotations
 
+import io
+
 import fitz
+import numpy as np
+from PIL import Image
 
 
 def make_bol_pdf(pages: list[dict]) -> bytes:
@@ -80,3 +84,26 @@ SAMPLE = [
      "phone": "1-+15559876543", "city_line": "MIAMI, FL 33126"},
     {"bol": "3049903", "name": "", "email": "", "phone": "", "city_line": "HAZLETON, 18202", "empty": True},
 ]
+
+
+def scan_noise(pdf: bytes, seed: int = 1, sigma: float = 10.0, specks: float = 0.004, blotches: int = 0,
+               jpeg: int = 55, dpi: int = 200) -> bytes:
+    """Convierte un PDF a un "escaneo" de solo imagen con grano, polvo, manchas y compresion JPEG."""
+    rng = np.random.default_rng(seed)
+    source = fitz.open(stream=pdf, filetype="pdf")
+    out = fitz.open()
+    for page in source:
+        pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+        arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).astype(np.float32)
+        arr = 245 + (arr - 255) * (200 / 255)  # papel apenas gris
+        arr += rng.normal(0, sigma, arr.shape)
+        dust = rng.random(arr.shape) < specks
+        arr[dust] -= rng.uniform(60, 160, int(dust.sum()))
+        for _ in range(blotches):
+            y, x = rng.integers(0, arr.shape[0] - 40), rng.integers(0, arr.shape[1] - 80)
+            arr[y:y + rng.integers(6, 30), x:x + rng.integers(20, 80)] -= rng.uniform(25, 70)
+        buf = io.BytesIO()
+        Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).save(buf, "JPEG", quality=jpeg)
+        scanned = out.new_page(width=page.rect.width, height=page.rect.height)
+        scanned.insert_image(scanned.rect, stream=buf.getvalue())
+    return out.tobytes()

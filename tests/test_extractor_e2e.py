@@ -2,7 +2,7 @@ import shutil
 
 import pytest
 
-from tests.synthetic import SAMPLE, make_bol_pdf
+from tests.synthetic import SAMPLE, make_bol_pdf, scan_noise
 
 pytestmark = pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract no instalado")
 
@@ -63,3 +63,50 @@ def test_email_cut_by_the_line_width_is_put_back_together():
     assert first.email.value == "JTESTWELL@SAMPLEMMC.COM" and first.phone.value == "1+15551230147"
     assert second.email.value == "omar.fictional@samplegroup.com"  # sin un punto inventado entre "sam" y "plegroup"
     assert second.phone.value == "1+15559876543"
+
+
+BLANK = {"bol": "3050555", "name": "", "email": "", "phone": "", "city_line": "WHITELAND, IN 46184", "empty": True}
+
+
+@pytest.mark.parametrize("seed, noise", [
+    (1, dict(sigma=10, specks=0.004)),
+    (2, dict(sigma=10, specks=0.004)),
+    (3, dict(sigma=18, specks=0.01, blotches=6, jpeg=40)),
+])
+def test_a_blank_block_with_scan_noise_is_not_read_as_text(seed, noise):
+    """Un escaneo con grano deja tinta suelta en el bloque en blanco; el OCR la convertia en texto basura."""
+    import contact_extractor as ce
+    import contact_review as cr
+
+    pdf = ce.read_pdf(scan_noise(make_bol_pdf([BLANK]), seed=seed, **noise), "VRP_scan.pdf", workers=1)
+    assert pdf.pages[0].empty_block
+    contact = cr.build_contacts([pdf])[0]
+    assert (contact.name, contact.email, contact.phone) == ("", "", "")
+    assert contact.status != "fail" and "missing:name" not in contact.reasons
+
+
+def test_text_that_belongs_to_the_form_does_not_become_a_name():
+    """"Date:" y "Shipper Signature:" (la fila de abajo) pueden caer dentro del recorte del bloque."""
+    import contact_extractor as ce
+
+    def labels(page):
+        page.insert_text((440, 196), "Date:", fontname="helv", fontsize=8)
+        page.insert_text((14, 196), "Shipper Signature:", fontname="hebo", fontsize=8)
+
+    import fitz
+
+    doc = fitz.open(stream=make_bol_pdf([BLANK]), filetype="pdf")
+    labels(doc[0])
+    page = ce.read_pdf(scan_noise(doc.tobytes(), seed=1, sigma=12, specks=0.006, blotches=3), "x.pdf", workers=1).pages[0]
+    assert page.empty_block and page.name.value == ""
+
+
+def test_real_text_is_still_read_through_scan_noise():
+    import contact_extractor as ce
+    import contact_review as cr
+
+    pdf = ce.read_pdf(scan_noise(make_bol_pdf(SAMPLE[:2]), seed=3, sigma=10, specks=0.004), "VRP_scan.pdf", workers=1)
+    contacts = {c.bol: c for c in cr.build_contacts([pdf])}
+    assert not any(p.empty_block for p in pdf.pages)
+    assert contacts["3049901"].email.lower() == "jane.testwell@example.com"
+    assert contacts["3049902"].name == "Omar Fictional" and contacts["3049902"].email.lstrip("-") == "omar.f@sample.org"
