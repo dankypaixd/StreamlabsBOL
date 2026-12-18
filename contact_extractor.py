@@ -51,6 +51,18 @@ KNOWN_TLDS = {
     "es", "it", "br", "ar", "cl", "pe", "cr", "pa", "gt", "sv", "hn", "ni", "do",
     "jp", "cn", "in", "au", "nz", "app", "dev", "xyz", "pro", "email", "solutions",
 }
+# Bloque Ship To Attention: lo que cuenta como "hay texto" (a 200 dpi). Un escaneo con grano, polvo o manchas
+# deja tinta suelta que el OCR convierte en letras inventadas; solo se lee si hay manchas con forma de letra
+# o digito alineadas en un renglon.
+GLYPH_MIN_HEIGHT = 8  # px: una letra de 6 pt mide ~9 px; el grano mide 1-3 px
+GLYPH_MAX_HEIGHT = 70
+GLYPH_MAX_WIDTH_RATIO = 12  # una palabra manuscrita unida puede ser mucho mas ancha que alta
+GLYPH_MIN_AREA = 20
+GLYPH_INK_DROP = 45  # que tan mas oscuro que el papel debe ser un pixel para contar como tinta
+MIN_GLYPHS = 4  # un nombre, un correo o un telefono tienen mas que esto...
+MIN_GLYPHS_IN_LINE = 3  # ...y al menos tres van en el mismo renglon
+# Rotulos del propio formulario que pueden caer dentro del recorte cuando el bloque va vacio.
+FORM_LABEL_WORDS = {"date", "signature", "shipper", "attention", "ship", "to"}
 EMAIL_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-+"
 PHONE_CHARS = "0123456789+-"
 _TABLE_HEADER_WORDS = {
@@ -157,6 +169,100 @@ def _ink_mask(gray: Image.Image) -> np.ndarray:
 def _ink_fraction(gray: Image.Image) -> float:
     mask = _ink_mask(gray)
     return float(mask.mean()) if mask.size else 0.0
+
+
+def _components(mask: np.ndarray) -> list[tuple[int, int, int, int, int]] | None:
+    """Manchas conectadas (8 vecinos) de una mascara: [(x0, y0, x1, y1, area)]. Solo numpy y Python.
+
+    Devuelve None si hay tanta tinta que no vale la pena contarla (una mancha negra enorme, no texto).
+    """
+    parent: list[int] = []
+    box: list[list[int]] = []  # x0, y0, x1, y1, area
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    prev: list[tuple[int, int, int]] = []  # corridas de la fila anterior: (x0, x1, id)
+    runs = 0
+    for y in range(mask.shape[0]):
+        row = mask[y]
+        if not row.any():
+            prev = []
+            continue
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0]))))
+        cur: list[tuple[int, int, int]] = []
+        j = 0
+        for start, end in zip(edges[::2].tolist(), edges[1::2].tolist()):
+            end -= 1
+            runs += 1
+            if runs > 80000:
+                return None
+            idx = len(parent)
+            parent.append(idx)
+            box.append([start, y, end, y, end - start + 1])
+            while j < len(prev) and prev[j][1] < start - 1:
+                j += 1
+            k = j
+            while k < len(prev) and prev[k][0] <= end + 1:
+                a, b = find(idx), find(prev[k][2])
+                if a != b:
+                    parent[b] = a
+                    ba, bb = box[a], box[b]
+                    ba[0], ba[1] = min(ba[0], bb[0]), min(ba[1], bb[1])
+                    ba[2], ba[3] = max(ba[2], bb[2]), max(ba[3], bb[3])
+                    ba[4] += bb[4]
+                k += 1
+            cur.append((start, end, idx))
+        prev = cur
+    return [tuple(box[i]) for i in range(len(parent)) if find(i) == i]  # type: ignore[misc]
+
+
+def text_glyphs(gray: Image.Image) -> list[Box]:
+    """Cajas de las manchas que parecen una letra o un digito: ni grano, ni lineas, ni letras cortadas por el borde.
+
+    Es lo que separa un bloque con texto de uno en blanco con ruido de escaneo (que el OCR leeria como basura).
+    """
+    arr = np.asarray(gray, dtype=np.uint8)
+    if arr.size == 0:
+        return []
+    mask = arr < float(np.percentile(arr, 90)) - GLYPH_INK_DROP
+    comps = _components(mask)
+    if comps is None:
+        return []
+    height, width = mask.shape
+    glyphs: list[Box] = []
+    for x0, y0, x1, y1, area in comps:
+        h, w = y1 - y0 + 1, x1 - x0 + 1
+        if not GLYPH_MIN_HEIGHT <= h <= GLYPH_MAX_HEIGHT or w > GLYPH_MAX_WIDTH_RATIO * h or area < GLYPH_MIN_AREA:
+            continue
+        if y0 <= 1 or x0 <= 1 or y1 >= height - 2 or x1 >= width - 2:
+            continue  # cortada por el borde del recorte: es de otro renglon del formulario
+        glyphs.append((float(x0), float(y0), float(x1), float(y1)))
+    return glyphs
+
+
+def has_text(glyphs: list[Box]) -> bool:
+    """Hay texto si hay suficientes manchas con forma de letra y varias van en el mismo renglon."""
+    if len(glyphs) < MIN_GLYPHS:
+        return False
+    heights = sorted(g[3] - g[1] + 1 for g in glyphs)
+    band = 0.6 * heights[len(heights) // 2]
+    centers = sorted((g[1] + g[3]) / 2 for g in glyphs)
+    return any(sum(abs(other - c) <= band for other in centers) >= MIN_GLYPHS_IN_LINE for c in centers)
+
+
+def _despeckle(gray: Image.Image, glyphs: list[Box]) -> Image.Image:
+    """Deja en blanco lo que esta lejos de cualquier letra: el OCR inventa texto del grano que queda entre renglones."""
+    arr = np.array(gray, dtype=np.uint8)
+    keep = np.zeros(arr.shape, dtype=bool)
+    for x0, y0, x1, y1 in glyphs:
+        margin = int(max(6.0, 1.2 * (y1 - y0 + 1)))
+        keep[max(0, int(y0) - margin):int(y1) + margin + 1, max(0, int(x0) - margin):int(x1) + margin + 1] = True
+    arr[~keep] = int(np.percentile(arr, 90))
+    return Image.fromarray(arr)
 
 
 def _cut_at_rule(gray: Image.Image) -> Image.Image:
@@ -463,6 +569,12 @@ def _join_texts(texts: list[str], wrapped: list[bool]) -> str:
     return out
 
 
+def _only_form_labels(line: list[OcrWord]) -> bool:
+    cores = [re.sub(r"[^a-z]", "", w.text.lower()) for w in line]
+    cores = [c for c in cores if c]
+    return bool(cores) and all(c in FORM_LABEL_WORDS for c in cores)
+
+
 def drop_noise_words(words: list[OcrWord]) -> list[OcrWord]:
     """Quita lo que el OCR lee de las manchas del escaneo: simbolos sueltos ("|") y palabras cortas muy dudosas.
 
@@ -477,6 +589,8 @@ def drop_noise_words(words: list[OcrWord]) -> list[OcrWord]:
         core = re.sub(r"[^\w@]", "", word.text)
         if not core:
             continue  # solo simbolos (|, -, :, /): manchas o separadores
+        if _only_form_labels(by_line[word.line_id]):
+            continue  # "Date:", "Shipper Signature:": rotulos del formulario que cayeron dentro del recorte
         peers = [w for w in by_line[word.line_id] if w is not word and w.conf >= 60]
         if word.conf < 40 and len(core) <= 4 and "@" not in word.text and not core.isdigit() and peers:
             continue
@@ -1257,14 +1371,16 @@ def _read_top(img: Image.Image, source_file: str, page_no: int, contact: bool = 
 
     # --- Ship To Attention ----------------------------------------------
     att_gray = _cut_at_rule(_crop(gray_full, att_box))
+    att_glyphs = text_glyphs(att_gray) if contact else []
     email_box: Box | None = None
     phone_boxes: list[Box] = []
     name_boxes: list[Box] = []
     if not contact:
         pass  # Inbonds: solo hace falta BOL, estado y carrier
-    elif _ink_fraction(att_gray) < 0.0015:
-        result.empty_block = True
+    elif _ink_fraction(att_gray) < 0.0015 or not has_text(att_glyphs):
+        result.empty_block = True  # en blanco, o solo grano / manchas del escaneo: no se lee nada
     else:
+        att_gray = _despeckle(att_gray, att_glyphs)
         name_votes: list[tuple[str, float | None, float]] = []
         email_votes: list[tuple[str, float | None, float]] = []
         phone_votes: list[tuple[str, float | None, float]] = []

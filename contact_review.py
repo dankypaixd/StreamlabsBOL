@@ -1,10 +1,13 @@
 """Une las paginas de un mismo BOL, aplica la memoria y clasifica cada contacto.
 
 Estados:
-* ``ok``    (verde)    todo leido, formato valido y lecturas que coinciden entre si.
-* ``doubt`` (amarillo) todo presente pero con alguna senal de duda (lecturas que no
-                       coinciden, correccion con memoria, BOL distinto en otra pagina...).
-* ``fail``  (rojo)     falta un dato o el formato no es valido: hay que completarlo a mano.
+* ``ok``    (verde)    lo que se leyo tiene formato valido y las lecturas coinciden entre si.
+* ``doubt`` (amarillo) alguna senal de duda (lecturas que no coinciden, correccion con memoria,
+                       BOL distinto en otra pagina...).
+* ``fail``  (rojo)     falta el BOL o el estado, o un dato leido no tiene formato valido.
+
+Nombre, correo y telefono son opcionales: un Ship To Attention puede traer solo uno, dos o ninguno, y
+eso no es un error. Lo que si se lee y esta mal formado (p. ej. un telefono de 4 digitos) sigue en rojo.
 
 Una lectura que coincide exactamente con un contacto ya confirmado antes (memoria)
 pasa a verde aunque el OCR tenga poco margen: el valor leido es *igual* a uno que
@@ -398,7 +401,8 @@ def classify(
 ) -> Contact:
     """Asigna status y razones. No cambia los valores (eso lo hizo apply_memory).
 
-    Con ``need_contact=False`` (pestana Inbonds) no se exige nombre, correo ni telefono.
+    Nombre, correo y telefono nunca son obligatorios (``need_contact=False`` ya ni los revisa): si faltan, no
+    se marca nada; si estan, se les exige formato valido y que las lecturas coincidan.
     """
     hard: list[str] = []
     # Un Ship To Attention vacio en el PDF es normal: queda en verde y el Excel lleva nombre, correo y
@@ -408,11 +412,9 @@ def classify(
         contact.reasons = [r for r in contact.reasons if r != "empty_block"]
     if not contact.bol or contact.key.startswith("?"):
         hard.append("missing:bol")
-    for fname in (("name", "email", "phone") if need_contact and not empty else ()):
+    for fname in (("name", "email", "phone") if need_contact else ()):
         value = getattr(contact, fname)
-        if not value:
-            hard.append(f"missing:{fname}")
-        elif not {"name": valid_name, "email": valid_email, "phone": valid_phone}[fname](value):
+        if value and not {"name": valid_name, "email": valid_email, "phone": valid_phone}[fname](value):
             hard.append(f"invalid:{fname}")
     if not contact.state:
         hard.append("missing:state")
@@ -442,10 +444,14 @@ def classify(
     memory_exact = not fixed_by_memory and is_memory_exact(contact, memory)
     if not hard:
         # Una coincidencia exacta con la memoria absorbe las dudas del contacto, nunca las del BOL ni del estado.
-        thresholds = (
-            ("name", AGREE_NAME), ("email", AGREE_EMAIL), ("phone", AGREE_PHONE),
-            ("state", AGREE_STATE), ("bol", AGREE_BOL), ("phone_prefix", SUPPORT_PHONE_PREFIX),
-        ) if need_contact and not empty and not memory_exact else (("state", AGREE_STATE), ("bol", AGREE_BOL))
+        # Un campo vacio no se compara: solo se exige coincidencia a lo que si se leyo.
+        thresholds = [("state", AGREE_STATE), ("bol", AGREE_BOL)]
+        if need_contact and not memory_exact:
+            thresholds = (
+                [("name", AGREE_NAME), ("email", AGREE_EMAIL), ("phone", AGREE_PHONE)] + thresholds
+                + [("phone_prefix", SUPPORT_PHONE_PREFIX)]
+            )
+            thresholds = [(f, t) for f, t in thresholds if getattr(contact, "phone" if f == "phone_prefix" else f, "x")]
         for fname, limit in thresholds:
             if contact.agreement.get(fname, 0.0) < limit:
                 soft.append(f"lowagree:{fname}")
