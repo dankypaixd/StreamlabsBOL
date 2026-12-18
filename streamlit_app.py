@@ -11,6 +11,7 @@ import streamlit as st
 
 import contacts_tab
 import dims_compare
+import ui_style
 from bol_generator import BolExtractionError, BolRecord, extract_unique_records, generate_bol_pdf
 from dimension_converter import (
     TIME_IN,
@@ -220,24 +221,6 @@ def t(key: str, **values: Any) -> str:
     return template.format(**values) if values else template
 
 
-def _apply_layout() -> None:
-    """Solo espaciado y formas. Los colores los maneja el tema de Streamlit (claro u oscuro) definido en
-    .streamlit/config.toml y el que elija el dispositivo, asi todos los componentes quedan legibles en ambos.
-    No se fija ningun color aqui."""
-    st.markdown(
-        """
-        <style>
-        .block-container { max-width: 1280px; padding-top: 1.6rem; padding-bottom: 3rem; }
-        h1 { font-size: 1.7rem !important; letter-spacing: -0.01em; padding-bottom: 0; }
-        h4 { font-size: 1.05rem !important; margin-bottom: 0.25rem; }
-        button[role="tab"] { font-weight: 600; }
-        div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
 def _toggle_language() -> None:
     st.session_state.language = "en" if st.session_state.language == "es" else "es"
 
@@ -406,12 +389,11 @@ def _edited_dimension_rows(edited: pd.DataFrame) -> list[OutputRow]:
     return rows
 
 
-_apply_layout()
+ui_style.apply_style()
 
 title_col, language_col = st.columns([6, 1.4], vertical_alignment="center")
 with title_col:
-    st.title(t("app_title"))
-    st.caption(t("app_version"))
+    ui_style.brand(t("app_title"), t("app_version"))
 with language_col:
     st.button(
         t("switch_language"),
@@ -429,7 +411,7 @@ with bol_tab:
     st.write(t("bol_intro"))
 
     with st.container(border=True):
-        st.markdown(f"#### {t('bol_s1')}")
+        ui_style.step(t('bol_s1'))
         ci_file = st.file_uploader(
             t("upload_ci"),
             type=["pdf"],
@@ -470,7 +452,7 @@ with bol_tab:
                 st.session_state[table_key] = _bol_dataframe(records)
 
             with st.container(border=True):
-                st.markdown(f"#### {t('bol_s2')}")
+                ui_style.step(t('bol_s2'))
                 st.caption(t("bol_table_caption"))
 
                 all_col, none_col, count_col = st.columns([1, 1, 2])
@@ -532,7 +514,7 @@ with bol_tab:
 
 
             with st.container(border=True):
-                st.markdown(f"#### {t('bol_s3')}")
+                ui_style.step(t('bol_s3'))
                 bol_filename_input = st.text_input(
                     t("filename_optional"),
                     key=f"bol_filename_{ci_hash}",
@@ -577,7 +559,7 @@ with dimensions_tab:
     st.write(t("dimensions_intro"))
 
     with st.container(border=True):
-        st.markdown(f"#### {t('dim_s1')}")
+        ui_style.step(t('dim_s1'))
         dimension_file = st.file_uploader(
             t("upload_dimensions"),
             type=["xlsx", "xls"],
@@ -628,7 +610,7 @@ with dimensions_tab:
     if dimension_file is not None:
         if table_key in st.session_state:
             with st.container(border=True):
-                st.markdown(f"#### {t('dim_s2')}")
+                ui_style.step(t('dim_s2'))
                 st.caption(t("editable_caption"))
 
                 all_col, none_col, reset_col, summary_col = st.columns([1, 1, 1, 3])
@@ -704,7 +686,7 @@ with dimensions_tab:
                     summary_col.info(t("selected_rows", count=len(edited_rows)))
 
                     st.divider()
-                    st.markdown(f"#### {t('dim_s3')}")
+                    ui_style.step(t('dim_s3'))
                     st.caption(t("dim_times_note", tin=TIME_IN, tout=TIME_OUT))
                     dimensions_filename_input = st.text_input(
                         t("filename_optional"),

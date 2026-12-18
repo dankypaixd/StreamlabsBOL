@@ -1,17 +1,27 @@
 # Dos temas completos: la app usa el del dispositivo y se puede cambiar en ⋮ -> Settings -> Theme.
-# Todos los componentes (alertas, bloques de codigo, archivos subidos, listas) cambian juntos,
-# asi no queda texto blanco sobre fondo claro.
+# Todos los componentes (alertas, bloques de codigo, archivos subidos, listas, tablas) cambian juntos,
+# asi no queda texto blanco sobre fondo claro. El resto del aspecto (tarjetas, pasos, pestanas) esta en ui_style.py.
 [theme.light]
-primaryColor = "#1F6FEB"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F0F2F6"
-textColor = "#17202A"
+primaryColor = "#0F766E"
+backgroundColor = "#F3F6F7"
+secondaryBackgroundColor = "#E8EFF0"
+textColor = "#14202A"
+linkColor = "#0F766E"
+borderColor = "#D3DEE1"
+baseRadius = "0.75rem"
+dataframeHeaderBackgroundColor = "#E2F0EE"
+dataframeBorderColor = "#D3DEE1"
 
 [theme.dark]
-primaryColor = "#4C9AFF"
-backgroundColor = "#0E1117"
-secondaryBackgroundColor = "#171C24"
-textColor = "#FAFAFA"
+primaryColor = "#14A39A"
+backgroundColor = "#0C1015"
+secondaryBackgroundColor = "#1B232D"
+textColor = "#E8EEF2"
+linkColor = "#5EEAD4"
+borderColor = "#2A3541"
+baseRadius = "0.75rem"
+dataframeHeaderBackgroundColor = "#173532"
+dataframeBorderColor = "#2A3541"
 
 [server]
 maxUploadSize = 300
