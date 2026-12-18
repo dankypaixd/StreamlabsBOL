@@ -19,6 +19,7 @@ import date_export as de
 import dims_compare
 import invoices
 import service_levels as sl
+import ui_style
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PAGE_SIZE = 8  # tarjetas por pagina en Dudosos e Incompletos
@@ -1202,7 +1203,7 @@ def _read_files(
 
 
 def _step(text: str) -> None:
-    st.markdown(f"#### {text}")
+    ui_style.step(text)
 
 
 def render(t: Callable[..., str]) -> None:
