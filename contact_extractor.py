@@ -61,6 +61,7 @@ GLYPH_MIN_AREA = 20
 GLYPH_INK_DROP = 45  # que tan mas oscuro que el papel debe ser un pixel para contar como tinta
 MIN_GLYPHS = 4  # un nombre, un correo o un telefono tienen mas que esto...
 MIN_GLYPHS_IN_LINE = 3  # ...y al menos tres van en el mismo renglon
+MIN_STRAY_INK = 0.001  # fraccion del recorte con tinta lejos de las letras para que valga la pena limpiarlo (limpio: <0.0007, con grano: >0.003)
 # Rotulos del propio formulario que pueden caer dentro del recorte cuando el bloque va vacio.
 FORM_LABEL_WORDS = {"date", "signature", "shipper", "attention", "ship", "to"}
 EMAIL_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-+"
@@ -255,13 +256,20 @@ def has_text(glyphs: list[Box]) -> bool:
 
 
 def _despeckle(gray: Image.Image, glyphs: list[Box]) -> Image.Image:
-    """Deja en blanco lo que esta lejos de cualquier letra: el OCR inventa texto del grano que queda entre renglones."""
+    """Deja en blanco lo que esta lejos de cualquier letra: el OCR inventa texto del grano que queda entre renglones.
+
+    Si casi no hay tinta suelta (un escaneo limpio) no toca nada, para no alterar una lectura que ya era buena.
+    """
     arr = np.array(gray, dtype=np.uint8)
+    paper = int(np.percentile(arr, 90))
     keep = np.zeros(arr.shape, dtype=bool)
     for x0, y0, x1, y1 in glyphs:
         margin = int(max(6.0, 1.2 * (y1 - y0 + 1)))
         keep[max(0, int(y0) - margin):int(y1) + margin + 1, max(0, int(x0) - margin):int(x1) + margin + 1] = True
-    arr[~keep] = int(np.percentile(arr, 90))
+    stray = (arr < paper - GLYPH_INK_DROP) & ~keep
+    if stray.sum() < MIN_STRAY_INK * arr.size:
+        return gray
+    arr[~keep] = paper
     return Image.fromarray(arr)
 
 
