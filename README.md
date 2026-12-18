@@ -170,12 +170,14 @@ del dispositivo.
 - **Inbonds ya no es una pestaña:** es el interruptor “Inbonds: poner INBD en Priority Code” (columna FK). Empieza
   apagado. La pestaña “Contactos y DATE” ahora acepta BOL y Commercial Invoice (la lectura vive en `invoices.py`).
 - **Consignee No.** (columna T) tiene su propio interruptor y también se puede escribir en la tabla.
-- **Checks por fila:** una tabla única con la columna “Incluir”; filtros por estado (Todos, Sin error, Confirmados,
-  Dudosos, Incompletos) y, a la vista, Marcar visibles / Quitar visibles. Invertir, Confirmar los verdes y Recalcular
-  service y entrega están en “Más acciones”. La tabla solo muestra las columnas cuyo interruptor está encendido.
-- **Revisión de dudosos e incompletos:** debajo de la tabla se abre sola la primera por revisar, con la captura, las
-  razones, “Usar {BOL}” y Confirmar / Deshacer; “Siguiente por revisar” pasa a la que sigue y la lista permite abrir
-  cualquier BOL (elegir “—” la cierra). Lo escrito a mano en la tabla no se aprende hasta que se confirma en la revisión.
+- **Revisión como siempre:** cuatro contadores (Sin error, Dudosos, Incompletos, Confirmados); Incompletos y Dudosos
+  son tarjetas con la captura, las razones, “Usar {BOL}” y Confirmar / Deshacer; Sin error y Confirmados son tablas con
+  “Confirmar todos los verdes” y “Ver captura y editar uno”. Lo escrito a mano no se aprende hasta que se confirma.
+- **Tablas editables y checks por fila:** las tablas de Sin error y Confirmados se pueden editar (también pegando desde
+  Excel) y traen la columna “Incluir”, con Marcar todas / Quitar todas / Invertir para varias filas a la vez. Las
+  tarjetas de Dudosos e Incompletos traen su propio check “Incluir en el Excel”. La tabla solo muestra las columnas cuyo
+  interruptor está encendido. Consignee No., Service y fecha de entrega se escriben en las tablas.
+  “Recalcular service y entrega” aparece cuando hay algo cambiado a mano.
 - **Sin Enter:** READY DATE, POD, nombre del archivo, fecha de entrega y los campos de la revisión se aplican al
   escribir (`live` de Streamlit; por eso `requirements.txt` pide `streamlit>=1.64`).
 - **Service level a mano:** la columna Service de la tabla se puede cambiar; la fecha de entrega calculada lo respeta.
